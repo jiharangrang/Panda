@@ -9,5 +9,8 @@ wheels/
 # Virtual environments
 .venv
 
+# Generated training outputs
+outputs/
+
 # macOS metadata
 .DS_Store

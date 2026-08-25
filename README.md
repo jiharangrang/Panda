@@ -65,3 +65,13 @@ uv run python scripts/planar_2r/show_configuration_space.py
 두 관절각을 각각 0부터 2pi까지 1도 간격으로 조사합니다. 흰색은 비충돌,
 밝은 회색은 장애물 A, 진한 회색은 장애물 B와 충돌하는 자세를
 나타냅니다.
+
+## JointNN baseline 학습
+
+```bash
+uv run python scripts/planar_2r/train_joint_nn.py
+```
+
+Uniform 관절각 500개와 정확한 signed distance로 JointNN을 학습합니다.
+학습 데이터, 모델, loss 그래프, 예측 충돌 경계 그래프는
+`outputs/stage4_joint_nn/`에 저장됩니다.
