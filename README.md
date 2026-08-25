@@ -1,0 +1,57 @@
+# SNU ALCD 학습 프로젝트
+
+*Active Learning of the Collision Distance Function for High-DoF Multi-Arm
+Robot Systems* 논문을 작은 2R 로봇부터 단계별로 구현하는 프로젝트입니다.
+
+## 현재 상태
+
+2R 평면 로봇의 순기구학, capsule 링크와 원형 장애물의 signed distance,
+정적 충돌 장면 시각화가 구현되어 있습니다.
+
+## 계산 흐름
+
+관절각은 다음과 같이 작업공간의 세 점으로 변환됩니다.
+
+$$
+(q_1,q_2) \longrightarrow (\mathbf p_0,\mathbf p_1,\mathbf p_2)
+$$
+
+- `paper/`: 원본 논문
+- `src/snu_alcd/kinematics/`: 좌표 계산
+- `src/snu_alcd/visualization/`: 계산된 좌표를 그림으로 표현
+- `scripts/`: 사용자가 직접 실행하는 예제
+- `tests/`: 손으로 계산 가능한 자세와 코드 결과 비교
+
+## 환경 준비
+
+이 프로젝트는 Python 3.12와 `uv`를 사용합니다.
+
+```bash
+uv sync
+uv run python --version
+```
+
+## 순기구학 예제 실행
+
+```bash
+uv run python scripts/planar_2r/show_forward_kinematics.py
+```
+
+예제의 링크 길이와 관절각을 바꾸려면
+`scripts/planar_2r/show_forward_kinematics.py`의 `link_lengths`와
+`joint_angles_degrees`만 수정하면 됩니다.
+
+## 테스트
+
+```bash
+uv run pytest
+```
+
+## 충돌거리 장면 실행
+
+```bash
+uv run python scripts/planar_2r/show_collision_scene.py
+```
+
+파란 링크는 비충돌, 빨간 링크는 충돌 상태를 나타냅니다. 검은 점선은
+최소거리인 링크 표면과 장애물 표면을 연결합니다.
