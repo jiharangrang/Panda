@@ -14,6 +14,10 @@ from snu_alcd.configuration_space.planar_2r import (
     compute_obstacle_collision_masks,
 )
 from snu_alcd.data.planar_2r import generate_uniform_planar_2r_dataset
+from snu_alcd.evaluation.collision_metrics import (
+    DEFAULT_NEAR_BOUNDARY_DISTANCE,
+    calculate_collision_classification_metrics,
+)
 from snu_alcd.models.joint_nn import DEFAULT_HIDDEN_DIMENSIONS, JointNN
 from snu_alcd.models.se2_nn import SE2NN
 from snu_alcd.training.supervised import TrainingHistory, train_model
@@ -35,7 +39,7 @@ class ComparisonSettings:
     learning_rate: float = 5e-4
     grid_point_count: int = 361
     inference_batch_size: int = 8192
-    near_boundary_distance: float = 0.05
+    near_boundary_distance: float = DEFAULT_NEAR_BOUNDARY_DISTANCE
     random_seed: int = 0
     validation_random_seed: int = 1
     test_random_seed: int = 2
@@ -50,7 +54,9 @@ class ModelMetrics:
     best_validation_mse: float
     test_mse: float
     test_collision_accuracy: float
+    test_collision_auroc: float
     near_boundary_test_accuracy: float
+    near_boundary_test_auroc: float
     near_boundary_test_sample_count: int
     grid_collision_accuracy: float
     parameter_count: int
@@ -154,29 +160,24 @@ def _calculate_model_metrics(
     if history.best_epoch is None or history.best_validation_loss is None:
         raise RuntimeError("comparison training requires validation results")
 
-    near_boundary_mask = np.abs(test_distances[:, 0]) <= near_boundary_distance
-    near_boundary_sample_count = int(np.sum(near_boundary_mask))
-    if near_boundary_sample_count == 0:
-        raise RuntimeError("test data must contain near-boundary samples")
-
-    test_collision_labels = test_distances <= 0.0
-    predicted_collision_labels = test_predictions <= 0.0
+    classification_metrics = calculate_collision_classification_metrics(
+        test_distances,
+        test_predictions,
+        near_boundary_distance=near_boundary_distance,
+    )
     grid_collision_labels = grid_predictions <= 0.0
 
     return ModelMetrics(
         best_epoch=int(history.best_epoch),
         best_validation_mse=float(history.best_validation_loss),
         test_mse=float(np.mean(np.square(test_predictions - test_distances))),
-        test_collision_accuracy=float(
-            np.mean(predicted_collision_labels == test_collision_labels)
+        test_collision_accuracy=classification_metrics.accuracy,
+        test_collision_auroc=classification_metrics.auroc,
+        near_boundary_test_accuracy=classification_metrics.near_accuracy,
+        near_boundary_test_auroc=classification_metrics.near_auroc,
+        near_boundary_test_sample_count=(
+            classification_metrics.near_sample_count
         ),
-        near_boundary_test_accuracy=float(
-            np.mean(
-                predicted_collision_labels[near_boundary_mask]
-                == test_collision_labels[near_boundary_mask]
-            )
-        ),
-        near_boundary_test_sample_count=near_boundary_sample_count,
         grid_collision_accuracy=float(
             np.mean(grid_collision_labels == ground_truth_collision_map)
         ),
@@ -457,7 +458,9 @@ def _print_metrics(name: str, metrics: ModelMetrics) -> None:
     print(
         f"{name}: test MSE={metrics.test_mse:.8f}, "
         f"accuracy={metrics.test_collision_accuracy:.4%}, "
+        f"AUROC={metrics.test_collision_auroc:.6f}, "
         f"near accuracy={metrics.near_boundary_test_accuracy:.4%}, "
+        f"near AUROC={metrics.near_boundary_test_auroc:.6f}, "
         f"grid accuracy={metrics.grid_collision_accuracy:.4%}"
     )
 

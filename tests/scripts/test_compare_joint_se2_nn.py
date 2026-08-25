@@ -27,6 +27,11 @@ run_representation_comparison = (
 )
 
 
+def test_default_near_boundary_distance_uses_paper_range() -> None:
+    """기본 near 영역은 논문 기준인 거리 절댓값 0.1 이하이다."""
+    assert ComparisonSettings().near_boundary_distance == pytest.approx(0.1)
+
+
 @pytest.fixture()
 def small_settings() -> ComparisonSettings:
     """단위 테스트에서 빠르게 실행되는 비교 설정."""
@@ -87,7 +92,9 @@ def test_metrics_are_finite_and_record_model_parameter_counts(
         assert math.isfinite(metrics.best_validation_mse)
         assert math.isfinite(metrics.test_mse)
         assert 0.0 <= metrics.test_collision_accuracy <= 1.0
+        assert 0.0 <= metrics.test_collision_auroc <= 1.0
         assert 0.0 <= metrics.near_boundary_test_accuracy <= 1.0
+        assert 0.0 <= metrics.near_boundary_test_auroc <= 1.0
         assert 0.0 <= metrics.grid_collision_accuracy <= 1.0
         assert metrics.near_boundary_test_sample_count == 18
         assert metrics.parameter_count > 0
@@ -124,7 +131,19 @@ def test_comparison_saves_all_reproducibility_artifacts(
 
     assert metrics_payload["settings"]["test_random_seed"] == 2
     assert metrics_payload["joint_nn"]["parameter_count"] > 0
+    assert 0.0 <= metrics_payload["joint_nn"]["test_collision_auroc"] <= 1.0
+    assert (
+        0.0
+        <= metrics_payload["joint_nn"]["near_boundary_test_auroc"]
+        <= 1.0
+    )
     assert metrics_payload["se2_nn"]["parameter_count"] > 0
+    assert 0.0 <= metrics_payload["se2_nn"]["test_collision_auroc"] <= 1.0
+    assert (
+        0.0
+        <= metrics_payload["se2_nn"]["near_boundary_test_auroc"]
+        <= 1.0
+    )
 
 
 def test_fixed_seeds_reproduce_data_predictions_and_metrics(
