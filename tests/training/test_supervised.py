@@ -25,7 +25,7 @@ def test_training_reduces_loss_and_records_each_epoch() -> None:
     torch.manual_seed(3)
     model = JointNN(input_dimension=2, hidden_dimensions=(16, 16))
 
-    loss_history = train_model(
+    history = train_model(
         model,
         joint_angles,
         target_distances,
@@ -35,9 +35,11 @@ def test_training_reduces_loss_and_records_each_epoch() -> None:
         seed=11,
     )
 
-    assert len(loss_history) == 80
-    assert np.all(np.isfinite(loss_history))
-    assert loss_history[-1] < loss_history[0]
+    assert len(history.training_losses) == 80
+    assert np.all(np.isfinite(history.training_losses))
+    assert history.training_losses[-1] < history.training_losses[0]
+    assert history.validation_losses == []
+    assert history.best_epoch is None
 
 
 def test_training_updates_model_parameters() -> None:
@@ -72,3 +74,46 @@ def test_mismatched_input_and_target_rows_are_rejected() -> None:
 
     with pytest.raises(ValueError, match="must have the same rows"):
         train_model(model, joint_angles, target_distances)
+
+
+def test_validation_history_and_best_model_are_restored() -> None:
+    """Validation loss가 가장 낮았던 epoch의 모델이 학습 후 복원된다."""
+    training_angles, training_distances = _linear_example_dataset()
+    validation_angles = training_angles[::2]
+    validation_distances = training_distances[::2]
+    torch.manual_seed(13)
+    model = JointNN(input_dimension=2, hidden_dimensions=(16, 16))
+
+    history = train_model(
+        model,
+        training_angles,
+        training_distances,
+        validation_joint_angles=validation_angles,
+        validation_target_distances=validation_distances,
+        epochs=60,
+        batch_size=16,
+        learning_rate=1e-2,
+        seed=17,
+    )
+
+    assert len(history.validation_losses) == 60
+    assert history.best_epoch == int(np.argmin(history.validation_losses)) + 1
+    assert history.best_validation_loss == min(history.validation_losses)
+
+    model.eval()
+    with torch.no_grad():
+        restored_predictions = model(
+            torch.as_tensor(validation_angles, dtype=torch.float32)
+        )
+    restored_mse = torch.mean(
+        (
+            restored_predictions
+            - torch.as_tensor(validation_distances, dtype=torch.float32)
+        )
+        ** 2
+    ).item()
+    np.testing.assert_allclose(
+        restored_mse,
+        history.best_validation_loss,
+        rtol=1e-6,
+    )

@@ -21,12 +21,15 @@ from snu_alcd.visualization.planar_learning import (
 
 
 NUMBER_OF_TRAINING_SAMPLES = 500
+NUMBER_OF_VALIDATION_SAMPLES = 2_000
 NUMBER_OF_EPOCHS = 500
 BATCH_SIZE = 500
 LEARNING_RATE = 5e-4
 GRID_POINT_COUNT = 361
 INFERENCE_BATCH_SIZE = 8192
 RANDOM_SEED = 0
+VALIDATION_RANDOM_SEED = 1
+NEAR_BOUNDARY_DISTANCE = 0.05
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_DIRECTORY = PROJECT_ROOT / "outputs" / "stage4_joint_nn"
@@ -41,16 +44,13 @@ def _select_training_device() -> torch.device:
     return torch.device("cpu")
 
 
-def _predict_distance_map(
+def _predict_distances(
     model: nn.Module,
-    q1_values: np.ndarray,
-    q2_values: np.ndarray,
+    joint_angles: np.ndarray,
     device: torch.device,
 ) -> np.ndarray:
-    """관절각 격자 전체의 JointNN 예측을 batch 단위로 계산한다."""
-    q1_grid, q2_grid = np.meshgrid(q1_values, q2_values)
-    joint_angle_grid = np.column_stack((q1_grid.ravel(), q2_grid.ravel()))
-    joint_angle_tensor = torch.as_tensor(joint_angle_grid, dtype=torch.float32)
+    """주어진 관절각들의 JointNN 예측을 batch 단위로 계산한다."""
+    joint_angle_tensor = torch.as_tensor(joint_angles, dtype=torch.float32)
     prediction_batches: list[Tensor] = []
 
     model.eval()
@@ -60,7 +60,23 @@ def _predict_distance_map(
             batch = joint_angle_tensor[start_index:end_index].to(device)
             prediction_batches.append(model(batch).cpu())
 
-    predicted_distances = torch.cat(prediction_batches).numpy()
+    return torch.cat(prediction_batches).numpy()
+
+
+def _predict_distance_map(
+    model: nn.Module,
+    q1_values: np.ndarray,
+    q2_values: np.ndarray,
+    device: torch.device,
+) -> np.ndarray:
+    """관절각 격자 전체의 JointNN 예측을 거리 지도로 만든다."""
+    q1_grid, q2_grid = np.meshgrid(q1_values, q2_values)
+    joint_angle_grid = np.column_stack((q1_grid.ravel(), q2_grid.ravel()))
+    predicted_distances = _predict_distances(
+        model=model,
+        joint_angles=joint_angle_grid,
+        device=device,
+    )
     return predicted_distances.reshape(q2_values.size, q1_values.size)
 
 
@@ -80,18 +96,48 @@ def main() -> None:
             seed=RANDOM_SEED,
         )
     )
+    validation_joint_angles, validation_distances = (
+        generate_uniform_planar_2r_dataset(
+            num_samples=NUMBER_OF_VALIDATION_SAMPLES,
+            link_lengths=link_lengths,
+            obstacles=obstacles,
+            seed=VALIDATION_RANDOM_SEED,
+        )
+    )
 
     torch.manual_seed(RANDOM_SEED)
     model = JointNN(input_dimension=2)
-    loss_history = train_model(
+    training_history = train_model(
         model=model,
         joint_angles=training_joint_angles,
         target_distances=training_distances,
+        validation_joint_angles=validation_joint_angles,
+        validation_target_distances=validation_distances,
         epochs=NUMBER_OF_EPOCHS,
         batch_size=BATCH_SIZE,
         learning_rate=LEARNING_RATE,
         device=training_device,
         seed=RANDOM_SEED,
+    )
+    validation_predictions = _predict_distances(
+        model=model,
+        joint_angles=validation_joint_angles,
+        device=training_device,
+    )
+    validation_collision_accuracy = float(
+        np.mean(
+            (validation_predictions <= 0.0)
+            == (validation_distances <= 0.0)
+        )
+    )
+    near_boundary_mask = (
+        np.abs(validation_distances[:, 0]) <= NEAR_BOUNDARY_DISTANCE
+    )
+    near_boundary_collision_accuracy = float(
+        np.mean(
+            (validation_predictions[near_boundary_mask] <= 0.0)
+            == (validation_distances[near_boundary_mask] <= 0.0)
+        )
     )
 
     joint_angle_values = np.linspace(0.0, 2.0 * np.pi, GRID_POINT_COUNT)
@@ -109,11 +155,14 @@ def main() -> None:
         device=training_device,
     )
     predicted_collision_map = predicted_distance_map <= 0.0
-    collision_accuracy = float(
+    grid_collision_accuracy = float(
         np.mean(predicted_collision_map == ground_truth_collision_map)
     )
 
-    loss_figure, _ = plot_training_loss(loss_history)
+    loss_figure, _ = plot_training_loss(
+        training_history.training_losses,
+        training_history.validation_losses,
+    )
     boundary_figure, _ = plot_planar_learning_result(
         q1_values=joint_angle_values,
         q2_values=joint_angle_values,
@@ -128,6 +177,11 @@ def main() -> None:
         joint_angles=training_joint_angles,
         distances=training_distances,
     )
+    np.savez_compressed(
+        OUTPUT_DIRECTORY / "validation_dataset.npz",
+        joint_angles=validation_joint_angles,
+        distances=validation_distances,
+    )
     model.to("cpu")
     torch.save(
         {
@@ -135,6 +189,9 @@ def main() -> None:
             "input_dimension": 2,
             "hidden_dimensions": DEFAULT_HIDDEN_DIMENSIONS,
             "random_seed": RANDOM_SEED,
+            "validation_random_seed": VALIDATION_RANDOM_SEED,
+            "best_epoch": training_history.best_epoch,
+            "best_validation_loss": training_history.best_validation_loss,
         },
         OUTPUT_DIRECTORY / "joint_nn.pt",
     )
@@ -150,8 +207,17 @@ def main() -> None:
     print(f"training device: {training_device}")
     print(f"training inputs: {training_joint_angles.shape}")
     print(f"training targets: {training_distances.shape}")
-    print(f"final training MSE: {loss_history[-1]:.8f}")
-    print(f"collision accuracy: {collision_accuracy:.4%}")
+    print(f"validation inputs: {validation_joint_angles.shape}")
+    print(f"validation targets: {validation_distances.shape}")
+    print(f"best epoch: {training_history.best_epoch}")
+    print(f"best validation MSE: {training_history.best_validation_loss:.8f}")
+    print(f"validation collision accuracy: {validation_collision_accuracy:.4%}")
+    print(f"near-boundary validation samples: {np.sum(near_boundary_mask)}")
+    print(
+        "near-boundary collision accuracy: "
+        f"{near_boundary_collision_accuracy:.4%}"
+    )
+    print(f"grid collision accuracy: {grid_collision_accuracy:.4%}")
     print(f"outputs: {OUTPUT_DIRECTORY}")
 
     plt.show()

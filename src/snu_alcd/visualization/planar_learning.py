@@ -16,19 +16,47 @@ GROUND_TRUTH_COLORS = ("white", "#bdbdbd")
 
 
 def plot_training_loss(
-    loss_history: Sequence[float],
+    training_loss_history: Sequence[float],
+    validation_loss_history: Sequence[float] | None = None,
 ) -> tuple[Figure, Axes]:
-    """Epoch별 평균 MSE loss를 선 그래프로 그린다."""
-    losses = np.asarray(loss_history, dtype=float)
+    """Epoch별 training MSE와 선택적인 validation MSE를 그린다."""
+    training_losses = np.asarray(training_loss_history, dtype=float)
 
-    if losses.ndim != 1 or losses.size == 0:
-        raise ValueError("loss_history must be a non-empty one-dimensional sequence")
-    if not np.all(np.isfinite(losses)):
-        raise ValueError("loss_history must contain only finite values")
+    if training_losses.ndim != 1 or training_losses.size == 0:
+        raise ValueError(
+            "training_loss_history must be a non-empty one-dimensional sequence"
+        )
+    if not np.all(np.isfinite(training_losses)):
+        raise ValueError("training_loss_history must contain only finite values")
 
-    epochs = np.arange(1, losses.size + 1)
+    epochs = np.arange(1, training_losses.size + 1)
     figure, axes = plt.subplots(figsize=(7, 4))
-    axes.plot(epochs, losses, color="tab:blue", linewidth=1.8)
+    axes.plot(
+        epochs,
+        training_losses,
+        color="tab:blue",
+        linewidth=1.8,
+        label="training MSE",
+    )
+
+    if validation_loss_history is not None:
+        validation_losses = np.asarray(validation_loss_history, dtype=float)
+        if validation_losses.shape != training_losses.shape:
+            raise ValueError(
+                "validation_loss_history must match training_loss_history shape"
+            )
+        if not np.all(np.isfinite(validation_losses)):
+            raise ValueError(
+                "validation_loss_history must contain only finite values"
+            )
+        axes.plot(
+            epochs,
+            validation_losses,
+            color="tab:orange",
+            linewidth=1.8,
+            label="validation MSE",
+        )
+        axes.legend()
     axes.set_xlabel("epoch")
     axes.set_ylabel("mean squared error")
     axes.set_title("JointNN training loss")

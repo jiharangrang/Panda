@@ -72,6 +72,8 @@ uv run python scripts/planar_2r/show_configuration_space.py
 uv run python scripts/planar_2r/train_joint_nn.py
 ```
 
-Uniform 관절각 500개와 정확한 signed distance로 JointNN을 학습합니다.
-학습 데이터, 모델, loss 그래프, 예측 충돌 경계 그래프는
+Uniform 관절각 500개와 정확한 signed distance로 JointNN을 학습하고,
+별도의 2,000개 데이터로 매 epoch의 validation MSE를 계산합니다. 가장 낮은
+validation MSE를 기록한 모델이 최종 모델로 복원됩니다. 학습·validation
+데이터, 모델, loss 그래프, 예측 충돌 경계 그래프는
 `outputs/stage4_joint_nn/`에 저장됩니다.
