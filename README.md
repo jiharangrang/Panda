@@ -6,7 +6,7 @@ Robot Systems* 논문을 작은 2R 로봇부터 단계별로 구현하는 프로
 ## 현재 상태
 
 2R 평면 로봇의 순기구학, capsule 링크와 원형 장애물의 signed distance,
-정적 충돌 장면 시각화가 구현되어 있습니다.
+정적 충돌 장면과 configuration-space 충돌 지도 시각화가 구현되어 있습니다.
 
 ## 계산 흐름
 
@@ -55,3 +55,13 @@ uv run python scripts/planar_2r/show_collision_scene.py
 
 파란 링크는 비충돌, 빨간 링크는 충돌 상태를 나타냅니다. 검은 점선은
 최소거리인 링크 표면과 장애물 표면을 연결합니다.
+
+## Configuration-space 충돌 지도 실행
+
+```bash
+uv run python scripts/planar_2r/show_configuration_space.py
+```
+
+두 관절각을 각각 0부터 2pi까지 1도 간격으로 조사합니다. 흰색은 비충돌,
+밝은 회색은 장애물 A, 진한 회색은 장애물 B와 충돌하는 자세를
+나타냅니다.
