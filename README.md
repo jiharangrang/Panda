@@ -77,3 +77,14 @@ Uniform 관절각 500개와 정확한 signed distance로 JointNN을 학습하고
 validation MSE를 기록한 모델이 최종 모델로 복원됩니다. 학습·validation
 데이터, 모델, loss 그래프, 예측 충돌 경계 그래프는
 `outputs/stage4_joint_nn/`에 저장됩니다.
+
+## 2R active learning 실행
+
+```bash
+uv run python scripts/planar_2r/train_active_joint_nn.py
+```
+
+초기 uniform 데이터 500개로 JointNN을 학습한 뒤, 예측 충돌 경계 근처의
+새 데이터 50개를 기존 데이터 50개와 교체하는 active learning을 50회
+반복합니다. 초기·20회·50회 결과, 경계 데이터 비율, validation 정확도,
+최종 데이터와 모델은 `outputs/stage5_active_learning/`에 저장됩니다.

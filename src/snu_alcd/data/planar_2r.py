@@ -46,6 +46,51 @@ def _validated_joint_limits(joint_limits: ArrayLike) -> NDArray[np.float64]:
     return limits
 
 
+def _validated_joint_angle_batch(
+    joint_angles: ArrayLike,
+) -> NDArray[np.float64]:
+    """여러 2R 관절각을 행으로 담은 유한한 배열인지 검사한다."""
+    angles = np.asarray(joint_angles, dtype=float)
+
+    if angles.ndim != 2 or angles.shape[1] != 2:
+        raise ValueError("joint_angles must have shape (number_of_samples, 2)")
+    if angles.shape[0] == 0:
+        raise ValueError("joint_angles must contain at least one sample")
+    if not np.all(np.isfinite(angles)):
+        raise ValueError("joint_angles must contain only finite values")
+
+    return angles
+
+
+def calculate_planar_2r_distances(
+    joint_angles: ArrayLike,
+    link_lengths: ArrayLike,
+    obstacles: Sequence[CircleObstacle],
+    link_radius: float = DEFAULT_LINK_RADIUS,
+) -> NDArray[np.float64]:
+    """주어진 2R 관절각마다 정확한 최소 signed distance를 계산한다.
+
+    관절각 입력 형태는 ``(number_of_samples, 2)``, 반환하는 거리 형태는
+    ``(number_of_samples, 1)``이다.
+    """
+    angle_batch = _validated_joint_angle_batch(joint_angles)
+    obstacle_list = tuple(obstacles)
+    distances = np.empty((angle_batch.shape[0], 1), dtype=float)
+
+    for sample_index, joint_angle in enumerate(angle_batch):
+        joint_positions = forward_kinematics(
+            joint_angles=joint_angle,
+            link_lengths=link_lengths,
+        )
+        distances[sample_index, 0] = minimum_collision_distance(
+            joint_positions=joint_positions,
+            obstacles=obstacle_list,
+            link_radius=link_radius,
+        )
+
+    return distances
+
+
 def generate_uniform_planar_2r_dataset(
     num_samples: int,
     link_lengths: ArrayLike,
@@ -70,17 +115,11 @@ def generate_uniform_planar_2r_dataset(
         high=limits[:, 1],
         size=(sample_count, 2),
     )
-    distances = np.empty((sample_count, 1), dtype=float)
-
-    for sample_index, joint_angle in enumerate(joint_angles):
-        joint_positions = forward_kinematics(
-            joint_angles=joint_angle,
-            link_lengths=link_lengths,
-        )
-        distances[sample_index, 0] = minimum_collision_distance(
-            joint_positions=joint_positions,
-            obstacles=obstacle_list,
-            link_radius=link_radius,
-        )
+    distances = calculate_planar_2r_distances(
+        joint_angles=joint_angles,
+        link_lengths=link_lengths,
+        obstacles=obstacle_list,
+        link_radius=link_radius,
+    )
 
     return joint_angles, distances
