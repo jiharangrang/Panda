@@ -7,10 +7,12 @@ import pybullet as pybullet
 import pytest
 
 from snu_alcd.collision.panda_self_collision import (
+    PANDA_EMPIRICALLY_DISABLED_SELF_COLLISION_PAIRS,
     PANDA_SELF_COLLISION_CONFIGURATION,
     closest_panda_self_collision_point,
     pairwise_panda_self_collision_distances,
     panda_configuration_self_collision_distance,
+    panda_self_collision_candidate_pairs,
     panda_self_collision_pairs,
 )
 from snu_alcd.simulation.panda_model import (
@@ -34,10 +36,13 @@ def loaded_panda() -> Iterator[tuple[int, int]]:
 def test_self_collision_pairs_follow_end_effector_group_policy(
     loaded_panda: tuple[int, int],
 ) -> None:
-    """내부 강체 쌍은 빼고 상류 팔·base 쌍만 추가한다."""
+    """논리적 후보는 내부 강체와 직접 인접 쌍만 제외한다."""
     panda_body_id, physics_client_id = loaded_panda
 
-    pairs = panda_self_collision_pairs(panda_body_id, physics_client_id)
+    pairs = panda_self_collision_candidate_pairs(
+        panda_body_id,
+        physics_client_id,
+    )
     name_pairs = {
         (pair.first_link_name, pair.second_link_name) for pair in pairs
     }
@@ -75,10 +80,41 @@ def test_self_collision_pairs_follow_end_effector_group_policy(
     assert pairs[-1].second_link_name == "panda_rightfinger"
 
 
+def test_active_self_collision_pairs_exclude_empirical_inactive_pairs(
+    loaded_panda: tuple[int, int],
+) -> None:
+    """42개 후보에서 감사 결과의 비활성 20개 쌍만 제외한다."""
+    panda_body_id, physics_client_id = loaded_panda
+
+    candidate_pairs = panda_self_collision_candidate_pairs(
+        panda_body_id,
+        physics_client_id,
+    )
+    active_pairs = panda_self_collision_pairs(
+        panda_body_id,
+        physics_client_id,
+    )
+    candidate_names = {
+        (pair.first_link_name, pair.second_link_name)
+        for pair in candidate_pairs
+    }
+    active_names = {
+        (pair.first_link_name, pair.second_link_name)
+        for pair in active_pairs
+    }
+    disabled_names = set(PANDA_EMPIRICALLY_DISABLED_SELF_COLLISION_PAIRS)
+
+    assert len(disabled_names) == 20
+    assert len(active_pairs) == 22
+    assert len(active_names) == 22
+    assert disabled_names <= candidate_names
+    assert active_names == candidate_names - disabled_names
+
+
 def test_default_configuration_has_positive_self_clearance(
     loaded_panda: tuple[int, int],
 ) -> None:
-    """기본 자세의 허용된 42개 링크 쌍은 모두 분리되어 있다."""
+    """기본 자세의 활성 22개 링크 쌍은 모두 분리되어 있다."""
     panda_body_id, physics_client_id = loaded_panda
     reset_panda_arm_configuration(
         panda_body_id,
@@ -95,7 +131,7 @@ def test_default_configuration_has_positive_self_clearance(
         physics_client_id,
     )
 
-    assert distances.shape == (42,)
+    assert distances.shape == (22,)
     assert np.all(np.isfinite(distances))
     assert np.all(distances > 0.0)
     np.testing.assert_allclose(closest_point.distance, np.min(distances))

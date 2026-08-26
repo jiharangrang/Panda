@@ -1,6 +1,7 @@
 """Panda self-collision 쌍 조사 스크립트의 작은 실행 테스트."""
 
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -48,6 +49,12 @@ def test_small_audit_saves_all_pair_distances_and_statistics(
     assert result.pair_distances.shape == (4, 42)
     assert len(result.pair_statistics) == 42
     assert result.summary["number_of_pairs"] == 42
+    assert result.summary["robot_model"]["urdf_path"] == str(
+        AUDIT_MODULE.DEFAULT_PANDA_URDF_PATH.resolve()
+    )
+    with AUDIT_MODULE.DEFAULT_PANDA_URDF_PATH.open("rb") as urdf_file:
+        expected_sha256 = hashlib.file_digest(urdf_file, "sha256").hexdigest()
+    assert result.summary["robot_model"]["urdf_sha256"] == expected_sha256
     assert (
         result.summary["pairs_with_observed_collision"]
         + result.summary["pairs_with_zero_observed_collision"]

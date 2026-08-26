@@ -1,6 +1,7 @@
 """Panda URDF 로더와 7자유도 팔 관절 계약 테스트."""
 
 from pathlib import Path
+import xml.etree.ElementTree as element_tree
 
 import numpy as np
 import pybullet as pybullet
@@ -10,6 +11,7 @@ from snu_alcd.simulation.panda_model import (
     DEFAULT_PANDA_ARM_CONFIGURATION,
     DEFAULT_PANDA_FINGER_POSITION,
     DEFAULT_PANDA_URDF_PATH,
+    LEGACY_PANDA_URDF_PATH,
     PANDA_ARM_JOINT_NAMES,
     PANDA_MOVING_COLLISION_LINK_NAMES,
     connect_pybullet,
@@ -20,6 +22,7 @@ from snu_alcd.simulation.panda_model import (
     get_panda_collision_links,
     get_panda_finger_joint_indices,
     get_panda_gripper_configuration,
+    get_panda_link_world_transforms,
     load_panda,
     reset_panda_arm_configuration,
     reset_panda_collision_configuration,
@@ -37,9 +40,67 @@ def physics_client_id() -> int:
 
 
 def test_vendored_panda_urdf_exists_with_license() -> None:
-    """Git으로 함께 동기화할 모델과 라이선스가 모두 존재한다."""
+    """기본 hybrid·비교용 legacy 모델과 라이선스가 모두 존재한다."""
+    assert DEFAULT_PANDA_URDF_PATH.name == "panda_vhacd.urdf"
     assert DEFAULT_PANDA_URDF_PATH.is_file()
+    assert LEGACY_PANDA_URDF_PATH.name == "panda.urdf"
+    assert LEGACY_PANDA_URDF_PATH.is_file()
     assert (DEFAULT_PANDA_URDF_PATH.parent / "LICENSE.txt").is_file()
+
+
+def test_default_urdf_uses_approved_hybrid_collision_geometry() -> None:
+    """link0~7·finger는 개선 mesh, hand는 기존 단일 hull을 사용한다."""
+    robot = element_tree.parse(DEFAULT_PANDA_URDF_PATH).getroot()
+    collision_meshes = {
+        link.attrib["name"]: link.find("collision/geometry/mesh").attrib[
+            "filename"
+        ]
+        for link in robot.findall("link")
+        if link.find("collision/geometry/mesh") is not None
+    }
+
+    for link_index in range(8):
+        link_name = f"panda_link{link_index}"
+        assert collision_meshes[link_name] == (
+            f"package://meshes/collision_vhacd/link{link_index}.obj"
+        )
+    assert collision_meshes["panda_hand"] == (
+        "package://meshes/collision/hand.obj"
+    )
+    assert collision_meshes["panda_leftfinger"] == (
+        "package://meshes/collision_vhacd/finger.obj"
+    )
+    assert collision_meshes["panda_rightfinger"] == (
+        "package://meshes/collision_vhacd/finger.obj"
+    )
+
+
+def test_default_and_legacy_models_share_kinematic_contract(
+    physics_client_id: int,
+) -> None:
+    """충돌 형상 교체가 관절 한계와 link frame 기구학을 바꾸지 않는다."""
+    default_body_id = load_panda(physics_client_id)
+    legacy_body_id = load_panda(
+        physics_client_id,
+        urdf_path=LEGACY_PANDA_URDF_PATH,
+    )
+
+    for body_id in (default_body_id, legacy_body_id):
+        reset_panda_collision_configuration(
+            body_id,
+            DEFAULT_PANDA_ARM_CONFIGURATION,
+            physics_client_id,
+        )
+
+    np.testing.assert_allclose(
+        get_panda_arm_joint_limits(default_body_id, physics_client_id),
+        get_panda_arm_joint_limits(legacy_body_id, physics_client_id),
+    )
+    np.testing.assert_allclose(
+        get_panda_link_world_transforms(default_body_id, physics_client_id),
+        get_panda_link_world_transforms(legacy_body_id, physics_client_id),
+        atol=1.0e-9,
+    )
 
 
 def test_load_panda_exposes_expected_arm_joint_contract(

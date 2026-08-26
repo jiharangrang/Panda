@@ -10,6 +10,7 @@ from snu_alcd.collision.panda_ground_truth import closest_panda_collision
 from snu_alcd.data.panda_7dof import (
     calculate_panda_7dof_collision_batch,
     generate_uniform_panda_7dof_dataset,
+    sample_uniform_panda_7dof_joint_angles,
 )
 from snu_alcd.simulation.panda_model import (
     DEFAULT_PANDA_ARM_CONFIGURATION,
@@ -92,6 +93,34 @@ def test_same_seed_reproduces_the_same_dataset(
         strict=True,
     ):
         np.testing.assert_array_equal(first_array, second_array)
+
+
+def test_extracted_sampler_preserves_existing_uniform_joint_angles(
+    loaded_scene: tuple[int, tuple[int, ...], int],
+) -> None:
+    """분리한 sampler가 기존 generator와 같은 관절각 순서를 만든다."""
+    panda_body_id, obstacle_body_ids, physics_client_id = loaded_scene
+    joint_limits = get_panda_arm_joint_limits(
+        panda_body_id,
+        physics_client_id,
+    )
+    sampled_joint_angles = sample_uniform_panda_7dof_joint_angles(
+        num_samples=5,
+        joint_limits=joint_limits,
+        seed=23,
+    )
+    generated_joint_angles, _, _ = generate_uniform_panda_7dof_dataset(
+        num_samples=5,
+        panda_body_id=panda_body_id,
+        obstacle_body_ids=obstacle_body_ids,
+        physics_client_id=physics_client_id,
+        seed=23,
+    )
+
+    np.testing.assert_array_equal(
+        sampled_joint_angles,
+        generated_joint_angles,
+    )
 
 
 def test_batch_matches_existing_combined_ground_truth(

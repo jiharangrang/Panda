@@ -26,6 +26,28 @@ PANDA_SELF_COLLISION_CONFIGURATION = (
     0.363448656,
     1.929885080,
 )
+PANDA_EMPIRICALLY_DISABLED_SELF_COLLISION_PAIRS = (
+    ("panda_link1", "panda_link3"),
+    ("panda_link1", "panda_link4"),
+    ("panda_link2", "panda_link4"),
+    ("panda_link3", "panda_link5"),
+    ("panda_link3", "panda_link6"),
+    ("panda_link3", "panda_link7"),
+    ("panda_link4", "panda_link6"),
+    ("panda_link4", "panda_link7"),
+    ("panda_link3", "panda_hand"),
+    ("panda_link3", "panda_leftfinger"),
+    ("panda_link3", "panda_rightfinger"),
+    ("panda_link4", "panda_hand"),
+    ("panda_link4", "panda_leftfinger"),
+    ("panda_link4", "panda_rightfinger"),
+    ("panda_link6", "panda_hand"),
+    ("panda_link6", "panda_leftfinger"),
+    ("panda_link6", "panda_rightfinger"),
+    ("panda_link0", "panda_link2"),
+    ("panda_link0", "panda_link3"),
+    ("panda_link0", "panda_link4"),
+)
 
 
 @dataclass(frozen=True)
@@ -57,11 +79,11 @@ def _validated_query_limit(max_distance: float) -> float:
     return query_limit
 
 
-def panda_self_collision_pairs(
+def panda_self_collision_candidate_pairs(
     panda_body_id: int,
     physics_client_id: int,
 ) -> tuple[PandaSelfCollisionPair, ...]:
-    """팔과 고정 end-effector의 허용된 42개 검사 쌍을 반환한다."""
+    """논리적 제외만 적용한 42개 self-collision 후보 쌍을 반환한다."""
     collision_links = get_panda_collision_links(
         panda_body_id,
         physics_client_id,
@@ -109,6 +131,29 @@ def panda_self_collision_pairs(
     )
 
 
+def panda_self_collision_pairs(
+    panda_body_id: int,
+    physics_client_id: int,
+) -> tuple[PandaSelfCollisionPair, ...]:
+    """경험적 비활성 쌍을 제외한 22개 실제 검사 쌍을 반환한다.
+
+    비활성 목록은 seed 0의 joint-limit uniform 표본 1,000,000개에서
+    관통과 전체 최소 쌍 선택이 모두 한 번도 관측되지 않은 20개 쌍이다.
+    """
+    disabled_pair_names = set(
+        PANDA_EMPIRICALLY_DISABLED_SELF_COLLISION_PAIRS
+    )
+    return tuple(
+        pair
+        for pair in panda_self_collision_candidate_pairs(
+            panda_body_id,
+            physics_client_id,
+        )
+        if (pair.first_link_name, pair.second_link_name)
+        not in disabled_pair_names
+    )
+
+
 def _closest_point_for_self_pair(
     panda_body_id: int,
     pair: PandaSelfCollisionPair,
@@ -150,7 +195,7 @@ def pairwise_panda_self_collision_distances(
     *,
     max_distance: float = DEFAULT_SELF_DISTANCE_QUERY_LIMIT,
 ) -> NDArray[np.float64]:
-    """현재 자세의 허용된 42개 self-collision 거리를 반환한다."""
+    """현재 자세의 활성 22개 self-collision 거리를 반환한다."""
     query_limit = _validated_query_limit(max_distance)
     pairs = panda_self_collision_pairs(panda_body_id, physics_client_id)
     return np.asarray(

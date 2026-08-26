@@ -2,8 +2,10 @@
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
+from time import perf_counter
 
 import matplotlib
 
@@ -20,8 +22,14 @@ from snu_alcd.collision.panda_ground_truth import (
 )
 from snu_alcd.data.panda_7dof import (
     generate_uniform_panda_7dof_dataset,
+    sample_uniform_panda_7dof_joint_angles,
+)
+from snu_alcd.data.panda_7dof_parallel import (
+    MULTIPROCESSING_START_METHOD,
+    calculate_panda_7dof_collision_batch_parallel,
 )
 from snu_alcd.simulation.panda_model import (
+    DEFAULT_PANDA_URDF_PATH,
     connect_pybullet,
     get_panda_arm_joint_limits,
     load_panda,
@@ -48,6 +56,7 @@ class PandaUniformDatasetSettings:
     random_seed: int = DEFAULT_RANDOM_SEED
     near_boundary_distance: float = DEFAULT_NEAR_BOUNDARY_DISTANCE
     max_distance: float = DEFAULT_GROUND_TRUTH_QUERY_LIMIT
+    number_of_workers: int = 1
 
     def __post_init__(self) -> None:
         """실행 전에 표본 수, seed와 거리 설정을 검증한다."""
@@ -63,6 +72,13 @@ class PandaUniformDatasetSettings:
             (int, np.integer),
         ):
             raise TypeError("random_seed must be an integer")
+        if isinstance(self.number_of_workers, bool) or not isinstance(
+            self.number_of_workers,
+            (int, np.integer),
+        ):
+            raise TypeError("number_of_workers must be an integer")
+        if self.number_of_workers <= 0:
+            raise ValueError("number_of_workers must be positive")
 
         near_distance = float(self.near_boundary_distance)
         if not np.isfinite(near_distance) or near_distance <= 0.0:
@@ -134,6 +150,9 @@ def _check_output_targets(
 def summarize_panda_uniform_dataset(
     *,
     settings: PandaUniformDatasetSettings,
+    urdf_path: Path,
+    urdf_sha256: str,
+    elapsed_seconds: float,
     joint_angles: NDArray[np.float64],
     distances: NDArray[np.float64],
     nearest_sources: NDArray[np.str_],
@@ -150,6 +169,10 @@ def summarize_panda_uniform_dataset(
     sample_count = int(distance_vector.size)
 
     return {
+        "robot_model": {
+            "urdf_path": str(urdf_path),
+            "urdf_sha256": urdf_sha256,
+        },
         "settings": {
             "number_of_samples": int(settings.number_of_samples),
             "random_seed": int(settings.random_seed),
@@ -157,6 +180,21 @@ def summarize_panda_uniform_dataset(
                 settings.near_boundary_distance
             ),
             "max_distance_m": float(settings.max_distance),
+        },
+        "execution": {
+            "mode": (
+                "serial"
+                if settings.number_of_workers == 1
+                else "multiprocessing"
+            ),
+            "number_of_workers": int(settings.number_of_workers),
+            "multiprocessing_start_method": (
+                None
+                if settings.number_of_workers == 1
+                else MULTIPROCESSING_START_METHOD
+            ),
+            "elapsed_seconds": float(elapsed_seconds),
+            "samples_per_second": float(sample_count / elapsed_seconds),
         },
         "shapes": {
             "joint_angles": list(joint_angles.shape),
@@ -235,6 +273,7 @@ def run_panda_uniform_dataset_generation(
     *,
     settings: PandaUniformDatasetSettings,
     output_directory: str | Path = DEFAULT_OUTPUT_DIRECTORY,
+    urdf_path: str | Path | None = None,
     overwrite: bool = False,
 ) -> PandaUniformDatasetRun:
     """DIRECT 장면에서 데이터를 생성하고 결과 파일을 저장한다."""
@@ -244,31 +283,69 @@ def run_panda_uniform_dataset_generation(
         summary_path,
         histogram_path,
     ) = _check_output_targets(output_directory, overwrite=overwrite)
+    selected_urdf_path = (
+        DEFAULT_PANDA_URDF_PATH
+        if urdf_path is None
+        else Path(urdf_path)
+    ).expanduser().resolve()
+    if not selected_urdf_path.is_file():
+        raise FileNotFoundError(
+            f"Panda URDF does not exist: {selected_urdf_path}"
+        )
+    with selected_urdf_path.open("rb") as urdf_file:
+        urdf_sha256 = hashlib.file_digest(urdf_file, "sha256").hexdigest()
 
+    start_time = perf_counter()
     physics_client_id = connect_pybullet(gui=False)
     try:
-        panda_body_id = load_panda(physics_client_id)
-        obstacle_body_ids = load_compound_box_obstacles(physics_client_id)
+        panda_body_id = load_panda(
+            physics_client_id,
+            urdf_path=selected_urdf_path,
+        )
         joint_limits = get_panda_arm_joint_limits(
             panda_body_id,
             physics_client_id,
         )
-        joint_angles, distances, nearest_sources = (
-            generate_uniform_panda_7dof_dataset(
-                num_samples=settings.number_of_samples,
-                panda_body_id=panda_body_id,
-                obstacle_body_ids=obstacle_body_ids,
-                physics_client_id=physics_client_id,
-                seed=settings.random_seed,
-                max_distance=settings.max_distance,
+        if settings.number_of_workers == 1:
+            obstacle_body_ids = load_compound_box_obstacles(
+                physics_client_id
             )
-        )
+            joint_angles, distances, nearest_sources = (
+                generate_uniform_panda_7dof_dataset(
+                    num_samples=settings.number_of_samples,
+                    panda_body_id=panda_body_id,
+                    obstacle_body_ids=obstacle_body_ids,
+                    physics_client_id=physics_client_id,
+                    seed=settings.random_seed,
+                    max_distance=settings.max_distance,
+                )
+            )
+        else:
+            joint_angles = sample_uniform_panda_7dof_joint_angles(
+                num_samples=settings.number_of_samples,
+                joint_limits=joint_limits,
+                seed=settings.random_seed,
+            )
     finally:
         if pybullet.isConnected(physics_client_id):
             pybullet.disconnect(physicsClientId=physics_client_id)
 
+    if settings.number_of_workers > 1:
+        distances, nearest_sources = (
+            calculate_panda_7dof_collision_batch_parallel(
+                joint_angles,
+                urdf_path=selected_urdf_path,
+                number_of_workers=settings.number_of_workers,
+                max_distance=settings.max_distance,
+            )
+        )
+
+    elapsed_seconds = perf_counter() - start_time
     summary = summarize_panda_uniform_dataset(
         settings=settings,
+        urdf_path=selected_urdf_path,
+        urdf_sha256=urdf_sha256,
+        elapsed_seconds=elapsed_seconds,
         joint_angles=joint_angles,
         distances=distances,
         nearest_sources=nearest_sources,
@@ -337,6 +414,18 @@ def _parse_arguments() -> argparse.Namespace:
         help="directory for the dataset, summary, and histogram",
     )
     parser.add_argument(
+        "--urdf-path",
+        type=Path,
+        default=DEFAULT_PANDA_URDF_PATH,
+        help="Panda URDF used for every collision query",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="independent PyBullet worker processes (default: 1)",
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="allow replacing the three generated output files",
@@ -351,10 +440,12 @@ def main() -> None:
         number_of_samples=arguments.num_samples,
         random_seed=arguments.seed,
         near_boundary_distance=arguments.near_distance,
+        number_of_workers=arguments.workers,
     )
     result = run_panda_uniform_dataset_generation(
         settings=settings,
         output_directory=arguments.output_dir,
+        urdf_path=arguments.urdf_path,
         overwrite=arguments.overwrite,
     )
 
@@ -365,6 +456,7 @@ def main() -> None:
     print(f"nearest sources: {result.nearest_sources.shape}")
     print(f"collision samples: {collision_summary}")
     print(f"near-boundary samples: {near_summary}")
+    print(f"execution: {result.summary['execution']}")
     print(f"dataset: {result.dataset_path}")
     print(f"summary: {result.summary_path}")
     print(f"histogram: {result.histogram_path}")

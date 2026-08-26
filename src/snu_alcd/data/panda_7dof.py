@@ -107,6 +107,24 @@ def calculate_panda_7dof_collision_batch(
     return distances, nearest_sources
 
 
+def sample_uniform_panda_7dof_joint_angles(
+    num_samples: int,
+    joint_limits: ArrayLike,
+    *,
+    seed: int | None = None,
+) -> NDArray[np.float64]:
+    """관절 한계 안에서 재현 가능한 uniform ``(N, 7)`` 표본을 만든다."""
+    sample_count = _validated_sample_count(num_samples)
+    limits = _validated_joint_limits(joint_limits)
+    random_generator = np.random.default_rng(seed)
+
+    return random_generator.uniform(
+        low=limits[:, 0],
+        high=limits[:, 1],
+        size=(sample_count, PANDA_ARM_DOF),
+    )
+
+
 def generate_uniform_panda_7dof_dataset(
     num_samples: int,
     panda_body_id: int,
@@ -125,16 +143,13 @@ def generate_uniform_panda_7dof_dataset(
     반환값은 차례대로 ``(num_samples, 7)`` 관절각, ``(num_samples, 1)``
     signed distance, ``(num_samples,)`` nearest source 배열이다.
     """
-    sample_count = _validated_sample_count(num_samples)
     joint_limits = _validated_joint_limits(
         get_panda_arm_joint_limits(panda_body_id, physics_client_id)
     )
-    random_generator = np.random.default_rng(seed)
-
-    joint_angles = random_generator.uniform(
-        low=joint_limits[:, 0],
-        high=joint_limits[:, 1],
-        size=(sample_count, PANDA_ARM_DOF),
+    joint_angles = sample_uniform_panda_7dof_joint_angles(
+        num_samples,
+        joint_limits,
+        seed=seed,
     )
     distances, nearest_sources = calculate_panda_7dof_collision_batch(
         joint_angles,

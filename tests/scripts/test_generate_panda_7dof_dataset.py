@@ -1,5 +1,6 @@
 """Panda 7-DoF uniform 데이터 저장 스크립트 테스트."""
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -70,6 +71,16 @@ def test_default_near_boundary_distance_matches_paper_range() -> None:
             ValueError,
             "near_boundary_distance must be a positive finite value",
         ),
+        (
+            {"number_of_samples": 1, "number_of_workers": True},
+            TypeError,
+            "number_of_workers must be an integer",
+        ),
+        (
+            {"number_of_samples": 1, "number_of_workers": 0},
+            ValueError,
+            "number_of_workers must be positive",
+        ),
     ],
 )
 def test_invalid_settings_are_rejected_before_execution(
@@ -128,8 +139,24 @@ def test_summary_matches_saved_distance_and_source_arrays(
     environment_mask = result.nearest_sources == "environment"
     self_mask = result.nearest_sources == "self"
 
+    expected_urdf_path = DATASET_MODULE.DEFAULT_PANDA_URDF_PATH.resolve()
+    with expected_urdf_path.open("rb") as urdf_file:
+        expected_sha256 = hashlib.file_digest(
+            urdf_file,
+            "sha256",
+        ).hexdigest()
+
+    assert summary["robot_model"] == {
+        "urdf_path": str(expected_urdf_path),
+        "urdf_sha256": expected_sha256,
+    }
     assert summary["settings"]["number_of_samples"] == 8
     assert summary["settings"]["random_seed"] == 7
+    assert summary["execution"]["mode"] == "serial"
+    assert summary["execution"]["number_of_workers"] == 1
+    assert summary["execution"]["multiprocessing_start_method"] is None
+    assert summary["execution"]["elapsed_seconds"] > 0.0
+    assert summary["execution"]["samples_per_second"] > 0.0
     assert summary["shapes"]["joint_angles"] == [8, 7]
     assert summary["collision"]["count"] == int(np.sum(collision_mask))
     assert summary["collision"]["ratio"] == pytest.approx(
@@ -174,6 +201,24 @@ def test_existing_outputs_are_not_overwritten_or_connected_by_default(
         run_panda_uniform_dataset_generation(
             settings=PandaUniformDatasetSettings(number_of_samples=2),
             output_directory=output_directory,
+        )
+
+
+def test_missing_urdf_is_rejected_before_pybullet_connection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """존재하지 않는 모델은 PyBullet 연결 전에 즉시 거부한다."""
+
+    def fail_if_connected(*, gui: bool) -> int:
+        raise AssertionError(f"unexpected PyBullet connection: gui={gui}")
+
+    monkeypatch.setattr(DATASET_MODULE, "connect_pybullet", fail_if_connected)
+    with pytest.raises(FileNotFoundError, match="Panda URDF does not exist"):
+        run_panda_uniform_dataset_generation(
+            settings=PandaUniformDatasetSettings(number_of_samples=2),
+            output_directory=tmp_path / "missing_model",
+            urdf_path=tmp_path / "missing.urdf",
         )
 
 

@@ -68,6 +68,12 @@ Python 3.12의 macOS와 Linux에서 같은 wheel 기반 환경을 사용하기 �
 PyBullet의 drop-in 배포판인 `pybullet-arm64`를 설치하며, Python import
 이름과 API는 기존과 동일하게 `pybullet`입니다.
 
+기본 로더는 `assets/robots/franka_panda/panda_vhacd.urdf`를 사용합니다.
+이 hybrid 모델은 `panda_link0`부터 `panda_link7`과 두 finger에는 개선된
+convex decomposition 충돌 형상을 사용하고, `panda_hand`에는 기존 단일
+hull을 유지합니다. 원본 `panda.urdf`도 legacy 비교와 재현을 위해 함께
+보존합니다.
+
 ## Panda 7자유도 순기구학 확인
 
 ```bash
@@ -127,19 +133,30 @@ uv run python scripts/panda_7dof/show_collision_scene.py --shelf-collision
 uv run python scripts/panda_7dof/show_self_collision.py
 ```
 
-기존 비인접 팔 링크 15개 쌍에 고정 end-effector와 상류 팔·base 쌍을
-더한 42개 signed distance를 출력합니다. base는 직접 인접한 `panda_link1`
-만 제외하고 `panda_link2` 이후의 충돌 형상과 거리를 계산합니다.
-`panda_link7`, `panda_hand`, 두 finger는 하나의 논리적 강체로 취급하여
-그룹 내부 쌍은 검사하지 않습니다. 기본 자세에서는 모든 허용 쌍이
-분리되어 있고 가장 가까운 쌍을 강조합니다.
+논리적으로 가능한 self-collision 후보는 42개입니다. base는 직접 인접한
+`panda_link1`만 제외하고 `panda_link2` 이후의 충돌 형상을 후보에
+포함합니다. `panda_link7`, `panda_hand`, 두 finger는 하나의 논리적
+강체로 취급하여 그룹 내부 쌍은 검사하지 않습니다. joint-limit uniform
+표본 1,000,000개에서 관통과 전체 최소 쌍 선택이 모두 0회였던 20개 쌍은
+경험적 비활성 목록으로 분리하고, 실제 signed distance 계산에는 남은
+22개 쌍만 사용합니다. 기본 자세에서는 모든 활성 쌍이 분리되어 있고
+가장 가까운 쌍을 강조합니다.
+
+42개 논리적 후보를 같은 조건으로 다시 감사하려면 다음 스크립트를
+사용합니다.
+
+```bash
+uv run python scripts/panda_7dof/audit_self_collision_pairs.py \
+  --num-samples 1000000 \
+  --seed 0
+```
 
 ```bash
 uv run python scripts/panda_7dof/show_self_collision.py --colliding
 ```
 
 `--colliding`은 외부 작업대·책장과 떨어져 있으면서 여러 내부 링크가
-충돌하는 고정 자세를 보여줍니다. 42개 쌍 기준 최솟값은 `panda_link0`과
+충돌하는 고정 자세를 보여줍니다. 활성 22개 쌍 기준 최솟값은 `panda_link0`과
 `panda_link5`에서 발생하며, 기존 `panda_link1`과 `panda_link7`도 충돌
 상태입니다. 최종 정답 거리 `f_GT(q)`는 외부 장애물 최소거리와
 self-collision 최소거리 중 더 작은 값입니다. gripper 위치는 두 finger
@@ -152,6 +169,35 @@ joint 모두 $0\,\mathrm{m}$로 고정합니다.
 - `collision/panda_pybullet.py`: Panda와 외부 장애물 사이의 거리
 - `collision/panda_self_collision.py`: 허용된 Panda self-collision 쌍의 거리
 - `collision/panda_ground_truth.py`: 위 두 거리 중 최솟값을 선택하는 최종 GT
+
+## Panda 7자유도 uniform 데이터 생성
+
+충돌거리 정답은 CPU 기반 PyBullet 계산이며, 각 worker가 독립적인 DIRECT
+client와 Panda·장애물 장면을 사용합니다. 단일 프로세스 실행은 다음과
+같습니다.
+
+```bash
+uv run python scripts/panda_7dof/generate_uniform_dataset.py \
+  --num-samples 10000 \
+  --seed 0 \
+  --workers 1 \
+  --output-dir outputs/stage9_3_panda_uniform_n10000_w1_seed0
+```
+
+같은 관절각 순서와 정답 계약을 유지하면서 8개 프로세스로 라벨링하려면
+다음과 같이 실행합니다.
+
+```bash
+uv run python scripts/panda_7dof/generate_uniform_dataset.py \
+  --num-samples 10000 \
+  --seed 0 \
+  --workers 8 \
+  --output-dir outputs/stage9_3_panda_uniform_n10000_w8_seed0
+```
+
+학습용 NPZ는 `joint_angles`, `distances`, `nearest_sources`, `joint_limits`를
+동일하게 저장하고, JSON 요약에는 worker 수·실행시간·처리속도와 사용한
+URDF 경로·SHA-256을 기록합니다.
 
 ## 충돌거리 장면 실행
 

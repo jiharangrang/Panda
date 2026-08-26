@@ -3,6 +3,7 @@
 import argparse
 import csv
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 from time import perf_counter
@@ -14,9 +15,10 @@ import pybullet as pybullet
 from snu_alcd.collision.panda_self_collision import (
     DEFAULT_SELF_DISTANCE_QUERY_LIMIT,
     PandaSelfCollisionPair,
-    panda_self_collision_pairs,
+    panda_self_collision_candidate_pairs,
 )
 from snu_alcd.simulation.panda_model import (
+    DEFAULT_PANDA_URDF_PATH,
     connect_pybullet,
     get_panda_arm_joint_limits,
     load_panda,
@@ -251,6 +253,7 @@ def run_panda_self_collision_audit(
     *,
     settings: PandaSelfCollisionAuditSettings,
     output_directory: str | Path = DEFAULT_OUTPUT_DIRECTORY,
+    urdf_path: str | Path | None = None,
     overwrite: bool = False,
 ) -> PandaSelfCollisionAuditRun:
     """DIRECT 모드에서 uniform 표본을 조사하고 원본과 통계를 저장한다."""
@@ -260,16 +263,30 @@ def run_panda_self_collision_audit(
         summary_path,
         statistics_path,
     ) = _check_output_targets(output_directory, overwrite=overwrite)
+    selected_urdf_path = (
+        DEFAULT_PANDA_URDF_PATH
+        if urdf_path is None
+        else Path(urdf_path)
+    ).expanduser().resolve()
+    if not selected_urdf_path.is_file():
+        raise FileNotFoundError(
+            f"Panda URDF does not exist: {selected_urdf_path}"
+        )
+    with selected_urdf_path.open("rb") as urdf_file:
+        urdf_sha256 = hashlib.file_digest(urdf_file, "sha256").hexdigest()
 
     start_time = perf_counter()
     physics_client_id = connect_pybullet(gui=False)
     try:
-        panda_body_id = load_panda(physics_client_id)
+        panda_body_id = load_panda(
+            physics_client_id,
+            urdf_path=selected_urdf_path,
+        )
         joint_limits = get_panda_arm_joint_limits(
             panda_body_id,
             physics_client_id,
         )
-        pairs = panda_self_collision_pairs(
+        pairs = panda_self_collision_candidate_pairs(
             panda_body_id,
             physics_client_id,
         )
@@ -302,6 +319,10 @@ def run_panda_self_collision_audit(
         if row["collision_count"] == 0
     ]
     summary: dict[str, object] = {
+        "robot_model": {
+            "urdf_path": str(selected_urdf_path),
+            "urdf_sha256": urdf_sha256,
+        },
         "settings": {
             "number_of_samples": settings.number_of_samples,
             "random_seed": settings.random_seed,
@@ -381,6 +402,12 @@ def _parse_arguments() -> argparse.Namespace:
         type=Path,
         default=DEFAULT_OUTPUT_DIRECTORY,
     )
+    parser.add_argument(
+        "--urdf-path",
+        type=Path,
+        default=DEFAULT_PANDA_URDF_PATH,
+        help="Panda URDF used for every collision query",
+    )
     parser.add_argument("--progress-interval", type=int, default=1_000)
     parser.add_argument("--overwrite", action="store_true")
     return parser.parse_args()
@@ -399,6 +426,7 @@ def main() -> None:
     result = run_panda_self_collision_audit(
         settings=settings,
         output_directory=arguments.output_dir,
+        urdf_path=arguments.urdf_path,
         overwrite=arguments.overwrite,
     )
 

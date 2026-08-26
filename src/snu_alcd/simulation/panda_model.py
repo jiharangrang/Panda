@@ -39,13 +39,14 @@ DEFAULT_PANDA_ARM_CONFIGURATION = (
     np.pi / 2.0,
     np.pi / 4.0,
 )
-DEFAULT_PANDA_URDF_PATH = (
+_PANDA_MODEL_DIRECTORY = (
     Path(__file__).resolve().parents[3]
     / "assets"
     / "robots"
     / "franka_panda"
-    / "panda.urdf"
 )
+LEGACY_PANDA_URDF_PATH = _PANDA_MODEL_DIRECTORY / "panda.urdf"
+DEFAULT_PANDA_URDF_PATH = _PANDA_MODEL_DIRECTORY / "panda_vhacd.urdf"
 
 
 @dataclass(frozen=True)
