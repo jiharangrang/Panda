@@ -7,6 +7,7 @@ from torch import Tensor, nn
 
 from snu_alcd.active_learning.panda_7dof import (
     DEFAULT_PANDA_ACTIVE_SAMPLE_COUNT,
+    replace_panda_active_dataset_samples,
     update_panda_active_dataset,
 )
 
@@ -145,6 +146,42 @@ def test_retained_rows_keep_their_original_distance_and_source() -> None:
         result.updated_nearest_sources[:retained_count],
         nearest_sources[retained_mask],
     )
+
+
+def test_labeled_replacement_keeps_three_arrays_row_aligned() -> None:
+    """분리된 runner가 라벨링 후 세 배열을 같은 index로 교체한다."""
+    joint_angles, distances, nearest_sources = _current_dataset()
+    new_joint_angles = np.zeros((3, 7), dtype=float)
+    new_joint_angles[:, 0] = np.array([-0.3, 0.0, 0.3])
+    new_joint_angles[:, 1] = np.array([0.1, 0.2, 0.3])
+    new_distances, new_sources = _fake_ground_truth(new_joint_angles)
+
+    result = replace_panda_active_dataset_samples(
+        joint_angles=joint_angles,
+        distances=distances,
+        nearest_sources=nearest_sources,
+        new_joint_angles=new_joint_angles,
+        new_distances=new_distances,
+        new_nearest_sources=new_sources,
+        joint_limits=_joint_limits(),
+        replacement_seed=43,
+    )
+
+    assert result.updated_joint_angles.shape == (8, 7)
+    np.testing.assert_array_equal(
+        result.updated_joint_angles[-3:],
+        new_joint_angles,
+    )
+    np.testing.assert_array_equal(
+        result.updated_distances[-3:],
+        new_distances,
+    )
+    np.testing.assert_array_equal(
+        result.updated_nearest_sources[-3:],
+        new_sources,
+    )
+    assert result.removed_indices.shape == (3,)
+    assert result.replacement_seconds >= 0.0
 
 
 def test_update_is_reproducible_with_fixed_sampling_and_replacement_seeds() -> None:

@@ -243,6 +243,58 @@ batch별 signed distance를 예측합니다. 전체 MSE·Accuracy·AUROC와 실�
 checkpoint·test NPZ·예측 NPZ의 SHA-256과 장치·시간·표본 수도 함께
 기록합니다.
 
+## Panda JointNN active learning
+
+Panda의 백만 개 uniform 학습 데이터를 고정 크기로 유지하면서 논문의
+active 절차를 실행하려면 Linux의 tmux 안에서 다음 명령을 사용합니다.
+
+```bash
+tmux new -s panda-active
+cd /home/jiharang/Panda
+PYTHONPATH=src .venv/bin/python scripts/panda_7dof/train_active_joint_nn.py \
+  --device cuda \
+  --cuda-fast-path \
+  --workers 8
+```
+
+기본 실행은 총 20회 반복하며, 매 회차에서 현재 데이터 $D_{i-1}$로
+JointNN을 1,000 epoch 학습한 뒤 예측 경계에서 $K=100{,}000$개를
+MCMC sampling합니다. 개선된 hybrid VHACD Panda 모델과 PyBullet로 새
+표본의 정답 거리를 계산하고, 기존 데이터의 같은 수의 행과 교체하여
+$|D_i|=1{,}000{,}000$을 유지합니다.
+
+$$
+D_{i-1}
+\xrightarrow{\text{JointNN 학습}}
+f_{\theta_i}
+\xrightarrow{\text{MCMC}}
+Q_i^{\mathrm{new}}
+\xrightarrow{f_{\mathrm{GT}}}
+(d_i^{\mathrm{new}}, s_i^{\mathrm{new}})
+\xrightarrow{\text{행 교체}}
+D_i
+$$
+
+JointNN 학습과 MCMC 모델 추론은 CUDA를 사용하고, PyBullet 정답 계산은
+8개 CPU worker를 사용합니다. `ready_to_train`, `trained`, `sampled`,
+`labeled`, `complete` 단계마다 모델·데이터·표본·라벨과 SHA-256 상태를
+저장하므로 SSH가 끊기거나 labeling 중 실패해도 다음 명령으로 완료된
+단계를 반복하지 않고 이어갑니다.
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/panda_7dof/train_active_joint_nn.py \
+  --device cuda \
+  --cuda-fast-path \
+  --workers 8 \
+  --resume
+```
+
+결과는 `outputs/stage9_6_panda_joint_nn_active/`에 저장됩니다. 최종
+checkpoint는 `joint_nn_active.pt`, 마지막 고정 크기 데이터는
+`active_dataset_final.npz`, 전체 설정·회차별 시간·artifact hash는
+`training_summary.json`에서 확인할 수 있습니다. 기존 none checkpoint와
+고정 test NPZ는 수정하지 않습니다.
+
 ## 충돌거리 장면 실행
 
 ```bash

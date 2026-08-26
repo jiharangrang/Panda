@@ -49,6 +49,17 @@ class PandaActiveDatasetUpdate:
     replacement_seconds: float
 
 
+@dataclass(frozen=True)
+class PandaActiveDatasetReplacement:
+    """이미 라벨링한 경계 표본을 교체한 결과."""
+
+    updated_joint_angles: NDArray[np.float64]
+    updated_distances: NDArray[np.float64]
+    updated_nearest_sources: NDArray[np.str_]
+    removed_indices: NDArray[np.int64]
+    replacement_seconds: float
+
+
 def _validated_positive_integer(value: int, name: str) -> int:
     """표본 수와 MCMC 반복 횟수를 양의 정수로 검증한다."""
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
@@ -153,6 +164,84 @@ def _validated_nonnegative_time(value: float, name: str) -> float:
     return validated_value
 
 
+def replace_panda_active_dataset_samples(
+    joint_angles: ArrayLike,
+    distances: ArrayLike,
+    nearest_sources: ArrayLike,
+    new_joint_angles: ArrayLike,
+    new_distances: ArrayLike,
+    new_nearest_sources: ArrayLike,
+    joint_limits: ArrayLike,
+    *,
+    replacement_seed: int | None = 0,
+) -> PandaActiveDatasetReplacement:
+    """라벨링이 끝난 Panda 경계 표본으로 같은 수의 행을 교체한다."""
+    validated_limits = _validated_joint_limits(joint_limits)
+    current_joint_angles = _validated_joint_angles(
+        joint_angles,
+        validated_limits,
+        name="current",
+    )
+    current_distances = _validated_distances(
+        distances,
+        number_of_samples=current_joint_angles.shape[0],
+        name="current",
+    )
+    current_sources = _validated_nearest_sources(
+        nearest_sources,
+        number_of_samples=current_joint_angles.shape[0],
+        name="current",
+    )
+    sampled_joint_angles = _validated_joint_angles(
+        new_joint_angles,
+        validated_limits,
+        name="new",
+    )
+    replacement_count = sampled_joint_angles.shape[0]
+    if replacement_count > current_joint_angles.shape[0]:
+        raise ValueError("new data cannot exceed the current dataset size")
+    sampled_distances = _validated_distances(
+        new_distances,
+        number_of_samples=replacement_count,
+        name="new",
+    )
+    sampled_sources = _validated_nearest_sources(
+        new_nearest_sources,
+        number_of_samples=replacement_count,
+        name="new",
+    )
+
+    replacement_start = perf_counter()
+    updated_joint_angles, updated_distances, removed_indices = (
+        replace_training_samples(
+            joint_angles=current_joint_angles,
+            distances=current_distances,
+            new_joint_angles=sampled_joint_angles,
+            new_distances=sampled_distances,
+            seed=replacement_seed,
+        )
+    )
+    retained_mask = np.ones(current_joint_angles.shape[0], dtype=bool)
+    retained_mask[removed_indices] = False
+    updated_sources = np.concatenate(
+        (current_sources[retained_mask], sampled_sources),
+        axis=0,
+        dtype=PANDA_NEAREST_SOURCE_DTYPE,
+    )
+    replacement_seconds = perf_counter() - replacement_start
+
+    return PandaActiveDatasetReplacement(
+        updated_joint_angles=updated_joint_angles,
+        updated_distances=updated_distances,
+        updated_nearest_sources=updated_sources,
+        removed_indices=removed_indices,
+        replacement_seconds=_validated_nonnegative_time(
+            replacement_seconds,
+            "replacement_seconds",
+        ),
+    )
+
+
 def update_panda_active_dataset(
     model: nn.Module,
     joint_angles: ArrayLike,
@@ -242,33 +331,25 @@ def update_panda_active_dataset(
         name="new",
     )
 
-    replacement_start = perf_counter()
-    updated_joint_angles, updated_distances, removed_indices = (
-        replace_training_samples(
-            joint_angles=current_joint_angles,
-            distances=current_distances,
-            new_joint_angles=sampled_joint_angles,
-            new_distances=sampled_distances,
-            seed=replacement_seed,
-        )
-    )
-    retained_mask = np.ones(current_joint_angles.shape[0], dtype=bool)
-    retained_mask[removed_indices] = False
-    updated_sources = np.concatenate(
-        (current_sources[retained_mask], sampled_sources),
-        axis=0,
-        dtype=PANDA_NEAREST_SOURCE_DTYPE,
-    )
-    replacement_seconds = perf_counter() - replacement_start
-
-    return PandaActiveDatasetUpdate(
-        updated_joint_angles=updated_joint_angles,
-        updated_distances=updated_distances,
-        updated_nearest_sources=updated_sources,
+    replacement = replace_panda_active_dataset_samples(
+        joint_angles=current_joint_angles,
+        distances=current_distances,
+        nearest_sources=current_sources,
         new_joint_angles=sampled_joint_angles,
         new_distances=sampled_distances,
         new_nearest_sources=sampled_sources,
-        removed_indices=removed_indices,
+        joint_limits=validated_limits,
+        replacement_seed=replacement_seed,
+    )
+
+    return PandaActiveDatasetUpdate(
+        updated_joint_angles=replacement.updated_joint_angles,
+        updated_distances=replacement.updated_distances,
+        updated_nearest_sources=replacement.updated_nearest_sources,
+        new_joint_angles=sampled_joint_angles,
+        new_distances=sampled_distances,
+        new_nearest_sources=sampled_sources,
+        removed_indices=replacement.removed_indices,
         sampling_seconds=_validated_nonnegative_time(
             sampling_seconds,
             "sampling_seconds",
@@ -277,8 +358,5 @@ def update_panda_active_dataset(
             labeling_seconds,
             "labeling_seconds",
         ),
-        replacement_seconds=_validated_nonnegative_time(
-            replacement_seconds,
-            "replacement_seconds",
-        ),
+        replacement_seconds=replacement.replacement_seconds,
     )
