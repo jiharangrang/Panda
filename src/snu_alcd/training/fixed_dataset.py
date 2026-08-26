@@ -181,3 +181,135 @@ def train_fixed_dataset_model(
         training_losses=training_losses,
         optimizer_step_count=optimizer_step_count,
     )
+
+
+def train_cuda_resident_fixed_dataset_model(
+    model: nn.Module,
+    joint_angles: ArrayLike | Tensor,
+    target_distances: ArrayLike | Tensor,
+    *,
+    epochs: int,
+    batch_size: int,
+    learning_rate: float,
+    device: str | torch.device = "cuda",
+    shuffle: bool = True,
+    seed: int | None = 0,
+    on_epoch_end: EpochEndCallback | None = None,
+) -> FixedDatasetTrainingHistory:
+    """고정 데이터 전체를 CUDA에 상주시켜 fused·compiled 학습을 수행한다.
+
+    입력과 정답 tensor는 학습 시작 시 한 번만 CUDA로 옮긴다. 각 epoch의
+    표본 순서는 CUDA ``randperm``으로 만들고, loss 합계도 CUDA에서 누적한
+    뒤 epoch 종료 시 한 번만 CPU scalar로 변환한다. optimizer는 fused
+    Adam을 사용하며, forward model은 ``torch.compile``의 ``reduce-overhead``
+    모드로 실행한다. 전달받은 원본 model의 parameter가 직접 갱신되므로
+    호출자는 일반 model ``state_dict``를 그대로 저장할 수 있다.
+    """
+    epoch_count = _validated_positive_integer(epochs, "epochs")
+    validated_batch_size = _validated_positive_integer(
+        batch_size,
+        "batch_size",
+    )
+    validated_learning_rate = float(learning_rate)
+    if (
+        not math.isfinite(validated_learning_rate)
+        or validated_learning_rate <= 0.0
+    ):
+        raise ValueError("learning_rate must be a positive finite value")
+    if not isinstance(shuffle, bool):
+        raise TypeError("shuffle must be a bool")
+    if on_epoch_end is not None and not callable(on_epoch_end):
+        raise TypeError("on_epoch_end must be callable or None")
+    validated_seed = _validated_seed(seed)
+
+    training_device = torch.device(device)
+    if training_device.type != "cuda":
+        raise ValueError("CUDA-resident training requires a CUDA device")
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA-resident training requires available CUDA")
+
+    joint_tensor, target_tensor = _as_training_tensors(
+        joint_angles,
+        target_distances,
+    )
+    required_dataset_bytes = (
+        joint_tensor.numel() * joint_tensor.element_size()
+        + target_tensor.numel() * target_tensor.element_size()
+    )
+    free_cuda_bytes, _ = torch.cuda.mem_get_info(training_device)
+    if required_dataset_bytes > free_cuda_bytes:
+        required_mebibytes = required_dataset_bytes / (1024**2)
+        free_mebibytes = free_cuda_bytes / (1024**2)
+        raise RuntimeError(
+            "CUDA-resident dataset does not fit in available memory: "
+            f"required={required_mebibytes:.1f} MiB, "
+            f"free={free_mebibytes:.1f} MiB"
+        )
+
+    joint_tensor = joint_tensor.to(training_device)
+    target_tensor = target_tensor.to(training_device)
+    model.to(training_device)
+    compiled_model = torch.compile(model, mode="reduce-overhead")
+    optimizer = torch.optim.Adam(
+        model.parameters(),
+        lr=validated_learning_rate,
+        fused=True,
+    )
+    generator = None
+    if validated_seed is not None:
+        generator = torch.Generator(device=training_device).manual_seed(
+            validated_seed
+        )
+
+    number_of_samples = joint_tensor.shape[0]
+    loss_function = nn.MSELoss()
+    training_losses: list[float] = []
+    optimizer_step_count = 0
+
+    for epoch_index in range(epoch_count):
+        compiled_model.train()
+        sample_order = None
+        if shuffle:
+            sample_order = torch.randperm(
+                number_of_samples,
+                generator=generator,
+                device=training_device,
+            )
+        epoch_squared_error = torch.zeros((), device=training_device)
+
+        for start_index in range(0, number_of_samples, validated_batch_size):
+            end_index = start_index + validated_batch_size
+            if sample_order is None:
+                batch_joint_angles = joint_tensor[start_index:end_index]
+                batch_target_distances = target_tensor[start_index:end_index]
+            else:
+                batch_indices = sample_order[start_index:end_index]
+                batch_joint_angles = joint_tensor[batch_indices]
+                batch_target_distances = target_tensor[batch_indices]
+
+            optimizer.zero_grad(set_to_none=True)
+            predicted_distances = compiled_model(batch_joint_angles)
+            if predicted_distances.shape != batch_target_distances.shape:
+                raise ValueError(
+                    "model output shape must match target_distances shape"
+                )
+
+            loss = loss_function(predicted_distances, batch_target_distances)
+            if not bool(torch.isfinite(loss)):
+                raise RuntimeError("training loss became non-finite")
+            loss.backward()
+            optimizer.step()
+
+            current_batch_size = batch_joint_angles.shape[0]
+            epoch_squared_error += loss.detach() * current_batch_size
+            optimizer_step_count += 1
+
+        epoch_loss = (epoch_squared_error / number_of_samples).item()
+        training_losses.append(epoch_loss)
+        if on_epoch_end is not None:
+            on_epoch_end(epoch_index + 1, epoch_loss)
+
+    return FixedDatasetTrainingHistory(
+        training_losses=training_losses,
+        optimizer_step_count=optimizer_step_count,
+    )

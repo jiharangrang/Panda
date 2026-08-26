@@ -24,6 +24,7 @@ PandaJointNNTrainingSettings = TRAINING_MODULE.PandaJointNNTrainingSettings
 make_progress_callback = TRAINING_MODULE.make_progress_callback
 run_panda_joint_nn_training = TRAINING_MODULE.run_panda_joint_nn_training
 select_training_device = TRAINING_MODULE.select_training_device
+select_training_backend = TRAINING_MODULE.select_training_backend
 
 
 def _write_small_training_dataset(
@@ -86,6 +87,7 @@ def test_default_settings_match_paper_following_none_baseline() -> None:
     assert settings.learning_rate == pytest.approx(5e-4)
     assert settings.random_seed == 0
     assert settings.requested_device == "auto"
+    assert settings.cuda_fast_path is False
 
 
 def test_training_run_saves_checkpoint_summary_and_loss_curve(
@@ -139,6 +141,11 @@ def test_summary_records_data_model_training_and_cpu_execution(
     assert summary["execution"]["selected_device"] == "cpu"
     assert summary["execution"]["device_name"] == "CPU"
     assert summary["execution"]["elapsed_seconds"] > 0.0
+    assert summary["execution"]["training_backend"] == "dataloader"
+    assert summary["execution"]["cuda_fast_path"] is False
+    assert summary["execution"]["gpu_resident_dataset"] is False
+    assert summary["execution"]["fused_adam"] is False
+    assert summary["execution"]["torch_compile"] is False
 
 
 def test_existing_result_is_not_overwritten_or_loaded_by_default(
@@ -210,6 +217,33 @@ def test_explicit_cpu_device_is_always_available() -> None:
     assert select_training_device("cpu") == torch.device("cpu")
 
 
+def test_cuda_fast_backend_requires_cuda_device() -> None:
+    """fast path는 CPU fallback을 허용하지 않는다."""
+    with pytest.raises(RuntimeError, match="requires a CUDA device"):
+        select_training_backend(
+            cuda_fast_path=True,
+            device=torch.device("cpu"),
+        )
+
+
+def test_backend_selection_preserves_standard_path_and_names_cuda_fast() -> None:
+    """실행 summary에 기록할 backend 이름을 설정에 맞게 선택한다."""
+    assert (
+        select_training_backend(
+            cuda_fast_path=False,
+            device=torch.device("cpu"),
+        )
+        == "dataloader"
+    )
+    assert (
+        select_training_backend(
+            cuda_fast_path=True,
+            device=torch.device("cuda"),
+        )
+        == "cuda_resident_fused_compile"
+    )
+
+
 def test_progress_callback_prints_first_interval_and_last_epoch(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -243,6 +277,11 @@ def test_progress_callback_prints_first_interval_and_last_epoch(
             {"requested_device": "tpu"},
             ValueError,
             "requested_device must be one of",
+        ),
+        (
+            {"cuda_fast_path": 1},
+            TypeError,
+            "cuda_fast_path must be a bool",
         ),
     ],
 )

@@ -199,6 +199,31 @@ uv run python scripts/panda_7dof/generate_uniform_dataset.py \
 동일하게 저장하고, JSON 요약에는 worker 수·실행시간·처리속도와 사용한
 URDF 경로·SHA-256을 기록합니다.
 
+## Panda JointNN CUDA 학습
+
+Linux의 NVIDIA GPU에서 백만 개 uniform 데이터를 JointNN none baseline에
+학습할 때는 CUDA fast path를 명시적으로 선택합니다.
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/panda_7dof/train_joint_nn.py \
+  --device cuda \
+  --cuda-fast-path
+```
+
+이 경로는 전체 학습 데이터를 CUDA memory에 한 번만 올린 뒤 GPU에서
+매 epoch의 표본 순서를 만들고, fused Adam과 `torch.compile`을 사용합니다.
+JointNN 구조, batch size, 학습률과 epoch 수는 일반 경로와 같습니다.
+`--device cuda`를 함께 지정하므로 CUDA를 사용할 수 없을 때 CPU로 자동
+전환하지 않고 즉시 실패합니다. 시작 로그의 `selected device`,
+`device name`, `training backend`로 실제 실행 경로를 확인할 수 있습니다.
+
+별도 SSH 또는 tmux 창에서 GPU 상태를 계속 확인하려면 다음 명령을
+사용합니다.
+
+```bash
+watch -n 1 nvidia-smi
+```
+
 ## 충돌거리 장면 실행
 
 ```bash

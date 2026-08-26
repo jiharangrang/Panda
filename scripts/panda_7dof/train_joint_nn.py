@@ -19,7 +19,10 @@ import torch
 from numpy.typing import NDArray
 
 from snu_alcd.models.joint_nn import DEFAULT_HIDDEN_DIMENSIONS, JointNN
-from snu_alcd.training.fixed_dataset import train_fixed_dataset_model
+from snu_alcd.training.fixed_dataset import (
+    train_cuda_resident_fixed_dataset_model,
+    train_fixed_dataset_model,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TRAINING_DATASET_PATH = (
@@ -41,6 +44,8 @@ CHECKPOINT_FILENAME = "joint_nn_none.pt"
 SUMMARY_FILENAME = "training_summary.json"
 LOSS_CURVE_FILENAME = "loss_curve.png"
 SUPPORTED_DEVICE_REQUESTS = ("auto", "cuda", "mps", "cpu")
+STANDARD_TRAINING_BACKEND = "dataloader"
+CUDA_FAST_TRAINING_BACKEND = "cuda_resident_fused_compile"
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,7 @@ class PandaJointNNTrainingSettings:
     random_seed: int = DEFAULT_RANDOM_SEED
     requested_device: str = "auto"
     log_every: int = DEFAULT_LOG_EVERY
+    cuda_fast_path: bool = False
 
     def __post_init__(self) -> None:
         """학습을 시작하기 전에 CLI 설정값을 검증한다."""
@@ -80,6 +86,8 @@ class PandaJointNNTrainingSettings:
                 "requested_device must be one of "
                 f"{SUPPORTED_DEVICE_REQUESTS}"
             )
+        if not isinstance(self.cuda_fast_path, bool):
+            raise TypeError("cuda_fast_path must be a bool")
 
 
 @dataclass(frozen=True)
@@ -208,6 +216,21 @@ def _device_name(device: torch.device) -> str:
     return "CPU"
 
 
+def select_training_backend(
+    *,
+    cuda_fast_path: bool,
+    device: torch.device,
+) -> str:
+    """요청 설정과 실제 장치로 일반 또는 CUDA fast backend를 선택한다."""
+    if not isinstance(cuda_fast_path, bool):
+        raise TypeError("cuda_fast_path must be a bool")
+    if cuda_fast_path:
+        if device.type != "cuda":
+            raise RuntimeError("CUDA fast path requires a CUDA device")
+        return CUDA_FAST_TRAINING_BACKEND
+    return STANDARD_TRAINING_BACKEND
+
+
 def make_progress_callback(
     *,
     total_epochs: int,
@@ -262,11 +285,15 @@ def run_panda_joint_nn_training(
         summary_path,
         loss_curve_path,
     ) = _check_output_targets(output_directory, overwrite=overwrite)
+    training_device = select_training_device(settings.requested_device)
+    training_backend = select_training_backend(
+        cuda_fast_path=settings.cuda_fast_path,
+        device=training_device,
+    )
     resolved_dataset_path, joint_angles, distances = _load_training_dataset(
         training_dataset_path
     )
     dataset_sha256 = _sha256_file(resolved_dataset_path)
-    training_device = select_training_device(settings.requested_device)
 
     torch.manual_seed(settings.random_seed)
     if training_device.type == "cuda":
@@ -278,7 +305,10 @@ def run_panda_joint_nn_training(
     parameter_count = sum(parameter.numel() for parameter in model.parameters())
 
     start_time = perf_counter()
-    history = train_fixed_dataset_model(
+    training_function = train_fixed_dataset_model
+    if settings.cuda_fast_path:
+        training_function = train_cuda_resident_fixed_dataset_model
+    history = training_function(
         model,
         joint_angles,
         distances,
@@ -320,6 +350,11 @@ def run_panda_joint_nn_training(
             "device_name": _device_name(training_device),
             "torch_version": torch.__version__,
             "elapsed_seconds": elapsed_seconds,
+            "training_backend": training_backend,
+            "cuda_fast_path": settings.cuda_fast_path,
+            "gpu_resident_dataset": settings.cuda_fast_path,
+            "fused_adam": settings.cuda_fast_path,
+            "torch_compile": settings.cuda_fast_path,
         },
     }
 
@@ -379,6 +414,14 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         default="auto",
     )
     parser.add_argument("--log-every", type=int, default=DEFAULT_LOG_EVERY)
+    parser.add_argument(
+        "--cuda-fast-path",
+        action="store_true",
+        help=(
+            "keep the full dataset on CUDA and use fused Adam with "
+            "torch.compile"
+        ),
+    )
     parser.add_argument("--overwrite", action="store_true")
     return parser
 
@@ -393,6 +436,7 @@ def main() -> None:
         random_seed=arguments.seed,
         requested_device=arguments.device,
         log_every=arguments.log_every,
+        cuda_fast_path=arguments.cuda_fast_path,
     )
     progress_callback = make_progress_callback(
         total_epochs=settings.epochs,
@@ -402,6 +446,14 @@ def main() -> None:
     print(f"training dataset: {arguments.training_dataset}", flush=True)
     print(f"output directory: {arguments.output_dir}", flush=True)
     print(f"requested device: {settings.requested_device}", flush=True)
+    selected_device = select_training_device(settings.requested_device)
+    training_backend = select_training_backend(
+        cuda_fast_path=settings.cuda_fast_path,
+        device=selected_device,
+    )
+    print(f"selected device: {selected_device}", flush=True)
+    print(f"device name: {_device_name(selected_device)}", flush=True)
+    print(f"training backend: {training_backend}", flush=True)
     result = run_panda_joint_nn_training(
         training_dataset_path=arguments.training_dataset,
         output_directory=arguments.output_dir,

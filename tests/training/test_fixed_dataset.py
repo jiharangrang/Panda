@@ -8,7 +8,10 @@ import pytest
 import torch
 
 from snu_alcd.models.joint_nn import JointNN
-from snu_alcd.training.fixed_dataset import train_fixed_dataset_model
+from snu_alcd.training.fixed_dataset import (
+    train_cuda_resident_fixed_dataset_model,
+    train_fixed_dataset_model,
+)
 
 
 def _seven_dof_linear_dataset(
@@ -213,4 +216,21 @@ def test_model_input_dimension_must_match_training_data() -> None:
             epochs=1,
             batch_size=8,
             learning_rate=1e-3,
+        )
+
+
+def test_cuda_resident_training_rejects_non_cuda_device() -> None:
+    """CUDA fast path를 CPU로 요청하면 데이터 이동 전에 명확히 거부한다."""
+    joint_angles, target_distances = _seven_dof_linear_dataset(8)
+    model = JointNN(input_dimension=7, hidden_dimensions=(8,))
+
+    with pytest.raises(ValueError, match="requires a CUDA device"):
+        train_cuda_resident_fixed_dataset_model(
+            model,
+            joint_angles,
+            target_distances,
+            epochs=1,
+            batch_size=8,
+            learning_rate=1e-3,
+            device="cpu",
         )
