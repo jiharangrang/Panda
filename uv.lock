@@ -777,6 +777,20 @@ wheels = [
 ]
 
 [[package]]
+name = "pybullet-arm64"
+version = "3.2.8"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/91/54/489e6b053744c1793e89f8a0d92aae64937745da10ba3d9df51d2417db8b/pybullet_arm64-3.2.8.tar.gz", hash = "sha256:243027bc8805233ea2a85be507a90570183d4237aed3eb3334cb55c2174de4ca", size = 80516556, upload-time = "2026-03-13T19:32:52.308Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2e/12/7d6d4803737ac40c061e512ecfb29ec8474245ccded18d277abb917d53b1/pybullet_arm64-3.2.8-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:30e02035e2907aa7f9aa8d5c16d0f9fb67b57ff979f4eb3e34abb464409a98f7", size = 71371792, upload-time = "2026-03-13T19:30:55.071Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/ea/222f5ffbe2cfe199a5385e802893220e21fb129cb17b903c4e09b57cf6f6/pybullet_arm64-3.2.8-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7ee48f1b472e732e40010dc4dfefb76acc3f27015a2cc9faf23d954e83c63839", size = 103140045, upload-time = "2026-03-13T19:31:18.286Z" },
+    { url = "https://files.pythonhosted.org/packages/06/e3/8888d551c7498297962c43686697ca162bd37ad384f773bfe8970617be9c/pybullet_arm64-3.2.8-cp312-cp312-win_amd64.whl", hash = "sha256:19c5658ce4099b67c990e041bd8473ddbefda435a31ffa0a51dd3a4debfb33d5", size = 67570132, upload-time = "2026-03-13T19:31:35.68Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/5a/42163e357cf0532630ebaa2e1d89cf003e9837898f01807b66380cd8cbf4/pybullet_arm64-3.2.8-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:99ca404653def609b8b420fb8b486a2bf6d4685ff0ad6c0be9f782d7e5c00ae9", size = 68172597, upload-time = "2026-03-13T19:31:52.232Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/77/4e07d31304826e3ff74def9ce7688e4a9d741f4b02dd34bd03b2b6e28c8b/pybullet_arm64-3.2.8-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:93b9b9888084a354990c709514d94565693a9e3c9ef5d534a776e54880e35bc0", size = 103139889, upload-time = "2026-03-13T19:32:15.766Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/fe/879bfcb0a06789dc1e30b9f934f0fc7dbeaa8c352805b768c5266f5648e8/pybullet_arm64-3.2.8-cp313-cp313-win_amd64.whl", hash = "sha256:6d4156d037b6f55bc8b12548af7a3b4a3ee6377421f68f534ffd839c65d8643c", size = 67570184, upload-time = "2026-03-13T19:32:32.51Z" },
+]
+
+[[package]]
 name = "pygments"
 version = "2.21.0"
 source = { registry = "https://pypi.org/simple" }
@@ -847,6 +861,7 @@ source = { editable = "." }
 dependencies = [
     { name = "matplotlib" },
     { name = "numpy" },
+    { name = "pybullet-arm64" },
     { name = "torch" },
 ]
 
@@ -859,6 +874,7 @@ dev = [
 requires-dist = [
     { name = "matplotlib", specifier = ">=3.11.1" },
     { name = "numpy", specifier = ">=2.5.2" },
+    { name = "pybullet-arm64", specifier = ">=3.2.8" },
     { name = "torch", specifier = ">=2.13.0" },
 ]
 

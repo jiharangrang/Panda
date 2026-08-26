@@ -5,8 +5,10 @@ Robot Systems* 논문을 작은 2R 로봇부터 단계별로 구현하는 프로
 
 ## 현재 상태
 
-2R 평면 로봇의 순기구학, capsule 링크와 원형 장애물의 signed distance,
-정적 충돌 장면과 configuration-space 충돌 지도 시각화가 구현되어 있습니다.
+2R 평면 로봇의 순기구학부터 SE2NN 경로 최적화까지 구현되어 있습니다.
+7자유도 확장에서는 프로젝트에 포함된 Franka Emika Panda URDF를
+PyBullet에서 로딩하고, PyTorch 순기구학과 고정 box 장애물까지의 정확한
+signed distance를 검증할 수 있습니다.
 
 ## 계산 흐름
 
@@ -46,6 +48,110 @@ uv run python scripts/planar_2r/show_forward_kinematics.py
 ```bash
 uv run pytest
 ```
+
+## Panda 7자유도 모델 확인
+
+```bash
+uv run python scripts/panda_7dof/show_robot_model.py
+```
+
+GUI 없이 URDF와 관절 계약만 확인하려면 `--direct`를 사용합니다.
+
+```bash
+uv run python scripts/panda_7dof/show_robot_model.py --direct
+```
+
+이 단계에서는 `panda_joint1`부터 `panda_joint7`까지의 팔 관절만
+7자유도 configuration으로 사용합니다. 두 손가락 관절은 학습 입력과
+현재 외부 장애물 거리 계산에서 제외됩니다.
+Python 3.12의 macOS와 Linux에서 같은 wheel 기반 환경을 사용하기 위해
+PyBullet의 drop-in 배포판인 `pybullet-arm64`를 설치하며, Python import
+이름과 API는 기존과 동일하게 `pybullet`입니다.
+
+## Panda 7자유도 순기구학 확인
+
+```bash
+uv run python scripts/panda_7dof/show_forward_kinematics.py
+```
+
+PyTorch로 계산한 `panda_link1`부터 `panda_link7`까지의 월드 기준
+동차변환행렬을 PyBullet URDF link frame과 비교합니다. GUI에서는 각 링크
+frame의 x/y/z축을 빨강/초록/파랑 선으로 표시합니다. GUI 없이 수치만
+검증하려면 `--direct`를 사용합니다.
+
+```bash
+uv run python scripts/panda_7dof/show_forward_kinematics.py --direct
+```
+
+단일 관절각 `(7,)`은 `(7, 4, 4)` 링크 자세를, batch `(B, 7)`은
+`(B, 7, 4, 4)` 링크 자세를 반환합니다. PyTorch 계산 그래프 안에서
+순기구학을 수행하므로 링크 자세에서 관절각으로 gradient가 전달됩니다.
+
+## Panda 외부 장애물 충돌거리 확인
+
+```bash
+uv run python scripts/panda_7dof/show_collision_scene.py
+```
+
+Panda 정면에 빨간 작업대를, 왼쪽에 파란 3x3 격자 책장을 만듭니다.
+빨간 작업대는 수평 판과 돌출 직육면체가 하나의 compound body로 연결되고, 파란 책장은
+뒤판·외곽 프레임·가로/세로 칸막이가 깊이를 가진 하나의 compound body로
+연결됩니다. `panda_link1`부터 `panda_link7`, `panda_hand`, 두 finger까지
+10개 움직이는 충돌 형상과 두 장애물 사이의 PyBullet signed distance를
+출력합니다. GUI 없이 수치만 확인하려면 `--direct`를 사용합니다.
+
+```bash
+uv run python scripts/panda_7dof/show_collision_scene.py --direct
+```
+
+기본 작업공간에서 관통이 발생하는 고정 예제 자세도 확인할 수 있습니다.
+
+```bash
+uv run python scripts/panda_7dof/show_collision_scene.py --colliding
+```
+
+파란 격자 책장과 충돌하는 별도 자세는 다음과 같이 확인합니다.
+
+```bash
+uv run python scripts/panda_7dof/show_collision_scene.py --shelf-collision
+```
+
+거리행렬의 형태는 `(10, 2)`이고, 전체 정답 충돌거리는 행렬의 최솟값입니다.
+양수는 분리, 0은 접촉, 음수는 관통을 뜻합니다. 이 외부 장애물 전용
+함수에는 Panda self-collision을 포함하지 않고, 다음 통합 함수에서 두
+거리를 결합합니다.
+
+## Panda self-collision과 통합 정답 거리 확인
+
+```bash
+uv run python scripts/panda_7dof/show_self_collision.py
+```
+
+기존 비인접 팔 링크 15개 쌍에 고정 end-effector와 상류 팔·base 쌍을
+더한 42개 signed distance를 출력합니다. base는 직접 인접한 `panda_link1`
+만 제외하고 `panda_link2` 이후의 충돌 형상과 거리를 계산합니다.
+`panda_link7`, `panda_hand`, 두 finger는 하나의 논리적 강체로 취급하여
+그룹 내부 쌍은 검사하지 않습니다. 기본 자세에서는 모든 허용 쌍이
+분리되어 있고 가장 가까운 쌍을 강조합니다.
+
+```bash
+uv run python scripts/panda_7dof/show_self_collision.py --colliding
+```
+
+`--colliding`은 외부 작업대·책장과 떨어져 있으면서 여러 내부 링크가
+충돌하는 고정 자세를 보여줍니다. 42개 쌍 기준 최솟값은 `panda_link0`과
+`panda_link5`에서 발생하며, 기존 `panda_link1`과 `panda_link7`도 충돌
+상태입니다. 최종 정답 거리 `f_GT(q)`는 외부 장애물 최소거리와
+self-collision 최소거리 중 더 작은 값입니다. gripper 위치는 두 finger
+joint 모두 $0\,\mathrm{m}$로 고정합니다.
+외부충돌에는 hand와 두 finger를 포함하고, self-collision에는 end-effector와
+상류 팔·base 사이의 허용된 쌍만 추가합니다.
+
+충돌거리 모듈의 책임은 다음과 같이 분리합니다.
+
+- `collision/panda_pybullet.py`: Panda와 외부 장애물 사이의 거리
+- `collision/panda_self_collision.py`: 허용된 Panda self-collision 쌍의 거리
+- `collision/panda_ground_truth.py`: 위 두 거리 중 최솟값을 선택하는 최종 GT
 
 ## 충돌거리 장면 실행
 
