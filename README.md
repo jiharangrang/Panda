@@ -224,6 +224,25 @@ JointNN 구조, batch size, 학습률과 epoch 수는 일반 경로와 같습니
 watch -n 1 nvidia-smi
 ```
 
+## Panda JointNN test 평가
+
+학습이 끝난 JointNN checkpoint를 별도의 백만 개 test NPZ에서 평가하려면
+다음 명령을 사용합니다.
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/panda_7dof/evaluate_joint_nn.py \
+  --device cuda \
+  --batch-size 100000
+```
+
+전체 test 관절각을 장치에 한 번만 올린 뒤 `torch.inference_mode()`에서
+batch별 signed distance를 예측합니다. 전체 MSE·Accuracy·AUROC와 실제
+거리가 $[-0.1, 0.1]\,\mathrm{m}$인 근접 표본의 같은 지표를 계산합니다. 결과는
+`outputs/stage9_5_panda_joint_nn_none_test/`의
+`evaluation_summary.json`과 `predictions.npz`에 저장됩니다. JSON에는
+checkpoint·test NPZ·예측 NPZ의 SHA-256과 장치·시간·표본 수도 함께
+기록합니다.
+
 ## 충돌거리 장면 실행
 
 ```bash
