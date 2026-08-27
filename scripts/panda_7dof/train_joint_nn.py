@@ -1,4 +1,4 @@
-"""Panda 7-DoF 고정 uniform 데이터로 JointNN none baseline을 학습한다."""
+"""Panda 고정 uniform 데이터로 JointNN 또는 SE3NN none을 학습한다."""
 
 import argparse
 import hashlib
@@ -17,8 +17,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from torch import nn
 
 from snu_alcd.models.joint_nn import DEFAULT_HIDDEN_DIMENSIONS, JointNN
+from snu_alcd.models.se3_nn import PANDA_SE3_FEATURE_DIMENSION, SE3NN
 from snu_alcd.training.fixed_dataset import (
     train_cuda_resident_fixed_dataset_model,
     train_fixed_dataset_model,
@@ -34,6 +36,9 @@ DEFAULT_TRAINING_DATASET_PATH = (
 DEFAULT_OUTPUT_DIRECTORY = (
     PROJECT_ROOT / "outputs" / "stage9_4_panda_joint_nn_none"
 )
+DEFAULT_SE3_OUTPUT_DIRECTORY = (
+    PROJECT_ROOT / "outputs" / "stage9_8_panda_se3_nn_none"
+)
 DEFAULT_EPOCHS = 20_000
 DEFAULT_BATCH_SIZE = 10_000
 DEFAULT_LEARNING_RATE = 5e-4
@@ -41,16 +46,19 @@ DEFAULT_RANDOM_SEED = 0
 DEFAULT_LOG_EVERY = 10
 PANDA_INPUT_DIMENSION = 7
 CHECKPOINT_FILENAME = "joint_nn_none.pt"
+SE3_CHECKPOINT_FILENAME = "se3_nn_none.pt"
 SUMMARY_FILENAME = "training_summary.json"
 LOSS_CURVE_FILENAME = "loss_curve.png"
+SUPPORTED_MODELS = ("joint", "se3")
 SUPPORTED_DEVICE_REQUESTS = ("auto", "cuda", "mps", "cpu")
+SUPPORTED_FLOAT32_MATMUL_PRECISIONS = ("highest", "high")
 STANDARD_TRAINING_BACKEND = "dataloader"
 CUDA_FAST_TRAINING_BACKEND = "cuda_resident_fused_compile"
 
 
 @dataclass(frozen=True)
 class PandaJointNNTrainingSettings:
-    """Panda JointNN none baseline의 고정 학습 설정."""
+    """Panda JointNN 및 SE3NN none 비교의 고정 학습 설정."""
 
     epochs: int = DEFAULT_EPOCHS
     batch_size: int = DEFAULT_BATCH_SIZE
@@ -59,6 +67,7 @@ class PandaJointNNTrainingSettings:
     requested_device: str = "auto"
     log_every: int = DEFAULT_LOG_EVERY
     cuda_fast_path: bool = False
+    float32_matmul_precision: str = "highest"
 
     def __post_init__(self) -> None:
         """학습을 시작하기 전에 CLI 설정값을 검증한다."""
@@ -88,13 +97,21 @@ class PandaJointNNTrainingSettings:
             )
         if not isinstance(self.cuda_fast_path, bool):
             raise TypeError("cuda_fast_path must be a bool")
+        if (
+            self.float32_matmul_precision
+            not in SUPPORTED_FLOAT32_MATMUL_PRECISIONS
+        ):
+            raise ValueError(
+                "float32_matmul_precision must be one of "
+                f"{SUPPORTED_FLOAT32_MATMUL_PRECISIONS}"
+            )
 
 
 @dataclass(frozen=True)
 class PandaJointNNTrainingRun:
-    """완료된 학습의 모델, 기록, 요약과 결과 경로."""
+    """완료된 Panda none 학습의 모델, 기록, 요약과 결과 경로."""
 
-    model: JointNN
+    model: nn.Module
     training_losses: list[float]
     summary: dict[str, object]
     checkpoint_path: Path
@@ -102,10 +119,14 @@ class PandaJointNNTrainingRun:
     loss_curve_path: Path
 
 
-def _output_paths(output_directory: Path) -> tuple[Path, Path, Path]:
+def _output_paths(
+    output_directory: Path,
+    *,
+    checkpoint_filename: str = CHECKPOINT_FILENAME,
+) -> tuple[Path, Path, Path]:
     """한 학습 run이 만드는 세 결과 경로를 반환한다."""
     return (
-        output_directory / CHECKPOINT_FILENAME,
+        output_directory / checkpoint_filename,
         output_directory / SUMMARY_FILENAME,
         output_directory / LOSS_CURVE_FILENAME,
     )
@@ -115,6 +136,7 @@ def _check_output_targets(
     output_directory: str | Path,
     *,
     overwrite: bool,
+    checkpoint_filename: str = CHECKPOINT_FILENAME,
 ) -> tuple[Path, Path, Path, Path]:
     """출력 위치를 해석하고 기존 결과의 비의도적 덮어쓰기를 막는다."""
     if not isinstance(overwrite, bool):
@@ -122,7 +144,8 @@ def _check_output_targets(
 
     resolved_output_directory = Path(output_directory).expanduser().resolve()
     checkpoint_path, summary_path, loss_curve_path = _output_paths(
-        resolved_output_directory
+        resolved_output_directory,
+        checkpoint_filename=checkpoint_filename,
     )
     existing_paths = [
         path
@@ -252,29 +275,39 @@ def make_progress_callback(
     return print_progress
 
 
-def _save_loss_curve(training_losses: Sequence[float], path: Path) -> None:
+def _save_loss_curve(
+    training_losses: Sequence[float],
+    path: Path,
+    *,
+    model_name: str = "JointNN",
+) -> None:
     """epoch별 optimization-time training MSE를 PNG로 저장한다."""
     figure, axis = plt.subplots(figsize=(8.0, 4.8))
     epochs = np.arange(1, len(training_losses) + 1)
     axis.plot(epochs, training_losses, color="tab:blue", linewidth=1.5)
     axis.set_xlabel("Epoch")
     axis.set_ylabel("Optimization-time training MSE")
-    axis.set_title("Panda JointNN None Training Loss")
+    axis.set_title(f"Panda {model_name} None Training Loss")
     axis.grid(alpha=0.25)
     figure.tight_layout()
     figure.savefig(path, dpi=160)
     plt.close(figure)
 
 
-def run_panda_joint_nn_training(
+def _run_panda_none_training(
     *,
     training_dataset_path: str | Path,
     output_directory: str | Path,
+    model_factory: Callable[[], nn.Module],
+    model_summary: dict[str, object],
+    checkpoint_metadata: dict[str, object],
+    checkpoint_filename: str,
+    model_name: str,
     settings: PandaJointNNTrainingSettings | None = None,
     overwrite: bool = False,
     on_epoch_end: Callable[[int, float], None] | None = None,
 ) -> PandaJointNNTrainingRun:
-    """고정 Panda 데이터로 JointNN을 학습하고 최종 결과를 저장한다."""
+    """고정 Panda 데이터를 지정한 none 모델로 학습하고 결과를 저장한다."""
     if settings is None:
         settings = PandaJointNNTrainingSettings()
     elif not isinstance(settings, PandaJointNNTrainingSettings):
@@ -284,7 +317,11 @@ def run_panda_joint_nn_training(
         checkpoint_path,
         summary_path,
         loss_curve_path,
-    ) = _check_output_targets(output_directory, overwrite=overwrite)
+    ) = _check_output_targets(
+        output_directory,
+        overwrite=overwrite,
+        checkpoint_filename=checkpoint_filename,
+    )
     training_device = select_training_device(settings.requested_device)
     training_backend = select_training_backend(
         cuda_fast_path=settings.cuda_fast_path,
@@ -298,29 +335,36 @@ def run_panda_joint_nn_training(
     torch.manual_seed(settings.random_seed)
     if training_device.type == "cuda":
         torch.cuda.manual_seed_all(settings.random_seed)
-    model = JointNN(
-        input_dimension=PANDA_INPUT_DIMENSION,
-        hidden_dimensions=DEFAULT_HIDDEN_DIMENSIONS,
-    )
+    model = model_factory()
     parameter_count = sum(parameter.numel() for parameter in model.parameters())
 
-    start_time = perf_counter()
-    training_function = train_fixed_dataset_model
-    if settings.cuda_fast_path:
-        training_function = train_cuda_resident_fixed_dataset_model
-    history = training_function(
-        model,
-        joint_angles,
-        distances,
-        epochs=settings.epochs,
-        batch_size=settings.batch_size,
-        learning_rate=settings.learning_rate,
-        device=training_device,
-        shuffle=True,
-        seed=settings.random_seed,
-        on_epoch_end=on_epoch_end,
-    )
-    elapsed_seconds = perf_counter() - start_time
+    previous_float32_matmul_precision = torch.get_float32_matmul_precision()
+    if training_device.type == "cuda":
+        torch.set_float32_matmul_precision(
+            settings.float32_matmul_precision
+        )
+    try:
+        start_time = perf_counter()
+        training_function = train_fixed_dataset_model
+        if settings.cuda_fast_path:
+            training_function = train_cuda_resident_fixed_dataset_model
+        history = training_function(
+            model,
+            joint_angles,
+            distances,
+            epochs=settings.epochs,
+            batch_size=settings.batch_size,
+            learning_rate=settings.learning_rate,
+            device=training_device,
+            shuffle=True,
+            seed=settings.random_seed,
+            on_epoch_end=on_epoch_end,
+        )
+        elapsed_seconds = perf_counter() - start_time
+    finally:
+        torch.set_float32_matmul_precision(
+            previous_float32_matmul_precision
+        )
 
     model.to("cpu")
     summary: dict[str, object] = {
@@ -332,9 +376,7 @@ def run_panda_joint_nn_training(
             "distances_shape": list(distances.shape),
         },
         "model": {
-            "name": "JointNN",
-            "input_dimension": PANDA_INPUT_DIMENSION,
-            "hidden_dimensions": list(DEFAULT_HIDDEN_DIMENSIONS),
+            **model_summary,
             "parameter_count": parameter_count,
         },
         "training": {
@@ -355,14 +397,19 @@ def run_panda_joint_nn_training(
             "gpu_resident_dataset": settings.cuda_fast_path,
             "fused_adam": settings.cuda_fast_path,
             "torch_compile": settings.cuda_fast_path,
+            "float32_matmul_precision": (
+                settings.float32_matmul_precision
+                if training_device.type == "cuda"
+                else previous_float32_matmul_precision
+            ),
         },
     }
 
     resolved_output_directory.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
+            **checkpoint_metadata,
             "model_state_dict": model.state_dict(),
-            "input_dimension": PANDA_INPUT_DIMENSION,
             "hidden_dimensions": DEFAULT_HIDDEN_DIMENSIONS,
             "training_settings": asdict(settings),
             "training_dataset_path": str(resolved_dataset_path),
@@ -375,7 +422,11 @@ def run_panda_joint_nn_training(
     with summary_path.open("w", encoding="utf-8") as summary_file:
         json.dump(summary, summary_file, indent=2, sort_keys=True)
         summary_file.write("\n")
-    _save_loss_curve(history.training_losses, loss_curve_path)
+    _save_loss_curve(
+        history.training_losses,
+        loss_curve_path,
+        model_name=model_name,
+    )
 
     return PandaJointNNTrainingRun(
         model=model,
@@ -387,9 +438,79 @@ def run_panda_joint_nn_training(
     )
 
 
+def run_panda_joint_nn_training(
+    *,
+    training_dataset_path: str | Path,
+    output_directory: str | Path,
+    settings: PandaJointNNTrainingSettings | None = None,
+    overwrite: bool = False,
+    on_epoch_end: Callable[[int, float], None] | None = None,
+) -> PandaJointNNTrainingRun:
+    """고정 Panda 데이터로 기존 JointNN none baseline을 학습한다."""
+    return _run_panda_none_training(
+        training_dataset_path=training_dataset_path,
+        output_directory=output_directory,
+        model_factory=lambda: JointNN(
+            input_dimension=PANDA_INPUT_DIMENSION,
+            hidden_dimensions=DEFAULT_HIDDEN_DIMENSIONS,
+        ),
+        model_summary={
+            "name": "JointNN",
+            "input_dimension": PANDA_INPUT_DIMENSION,
+            "hidden_dimensions": list(DEFAULT_HIDDEN_DIMENSIONS),
+        },
+        checkpoint_metadata={"input_dimension": PANDA_INPUT_DIMENSION},
+        checkpoint_filename=CHECKPOINT_FILENAME,
+        model_name="JointNN",
+        settings=settings,
+        overwrite=overwrite,
+        on_epoch_end=on_epoch_end,
+    )
+
+
+def run_panda_se3_nn_training(
+    *,
+    training_dataset_path: str | Path,
+    output_directory: str | Path,
+    settings: PandaJointNNTrainingSettings | None = None,
+    overwrite: bool = False,
+    on_epoch_end: Callable[[int, float], None] | None = None,
+) -> PandaJointNNTrainingRun:
+    """같은 고정 Panda 데이터와 조건으로 SE3NN none을 학습한다."""
+    return _run_panda_none_training(
+        training_dataset_path=training_dataset_path,
+        output_directory=output_directory,
+        model_factory=lambda: SE3NN(
+            hidden_dimensions=DEFAULT_HIDDEN_DIMENSIONS,
+        ),
+        model_summary={
+            "name": "SE3NN",
+            "joint_input_dimension": PANDA_INPUT_DIMENSION,
+            "feature_dimension": PANDA_SE3_FEATURE_DIMENSION,
+            "hidden_dimensions": list(DEFAULT_HIDDEN_DIMENSIONS),
+        },
+        checkpoint_metadata={
+            "model_name": "SE3NN",
+            "joint_input_dimension": PANDA_INPUT_DIMENSION,
+            "feature_dimension": PANDA_SE3_FEATURE_DIMENSION,
+        },
+        checkpoint_filename=SE3_CHECKPOINT_FILENAME,
+        model_name="SE3NN",
+        settings=settings,
+        overwrite=overwrite,
+        on_epoch_end=on_epoch_end,
+    )
+
+
 def _build_argument_parser() -> argparse.ArgumentParser:
-    """Panda JointNN none 학습 CLI 인자를 정의한다."""
+    """Panda JointNN 및 SE3NN none 학습 CLI 인자를 정의한다."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--model",
+        choices=SUPPORTED_MODELS,
+        default="joint",
+        help="train the joint-angle baseline or the SE(3) representation model",
+    )
     parser.add_argument(
         "--training-dataset",
         type=Path,
@@ -398,7 +519,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=DEFAULT_OUTPUT_DIRECTORY,
+        default=None,
+        help="defaults to a model-specific output directory",
     )
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
@@ -422,13 +544,26 @@ def _build_argument_parser() -> argparse.ArgumentParser:
             "torch.compile"
         ),
     )
+    parser.add_argument(
+        "--float32-matmul-precision",
+        choices=SUPPORTED_FLOAT32_MATMUL_PRECISIONS,
+        default="highest",
+        help="use 'high' to allow TF32 acceleration on supported CUDA GPUs",
+    )
     parser.add_argument("--overwrite", action="store_true")
     return parser
 
 
 def main() -> None:
-    """CLI 설정으로 Panda JointNN none baseline 학습을 실행한다."""
+    """CLI 설정으로 선택한 Panda none 모델 학습을 실행한다."""
     arguments = _build_argument_parser().parse_args()
+    output_directory = arguments.output_dir
+    if output_directory is None:
+        output_directory = (
+            DEFAULT_OUTPUT_DIRECTORY
+            if arguments.model == "joint"
+            else DEFAULT_SE3_OUTPUT_DIRECTORY
+        )
     settings = PandaJointNNTrainingSettings(
         epochs=arguments.epochs,
         batch_size=arguments.batch_size,
@@ -437,14 +572,16 @@ def main() -> None:
         requested_device=arguments.device,
         log_every=arguments.log_every,
         cuda_fast_path=arguments.cuda_fast_path,
+        float32_matmul_precision=arguments.float32_matmul_precision,
     )
     progress_callback = make_progress_callback(
         total_epochs=settings.epochs,
         log_every=settings.log_every,
     )
 
+    print(f"model: {arguments.model}", flush=True)
     print(f"training dataset: {arguments.training_dataset}", flush=True)
-    print(f"output directory: {arguments.output_dir}", flush=True)
+    print(f"output directory: {output_directory}", flush=True)
     print(f"requested device: {settings.requested_device}", flush=True)
     selected_device = select_training_device(settings.requested_device)
     training_backend = select_training_backend(
@@ -454,9 +591,17 @@ def main() -> None:
     print(f"selected device: {selected_device}", flush=True)
     print(f"device name: {_device_name(selected_device)}", flush=True)
     print(f"training backend: {training_backend}", flush=True)
-    result = run_panda_joint_nn_training(
+    print(
+        "float32 matmul precision: "
+        f"{settings.float32_matmul_precision}",
+        flush=True,
+    )
+    training_runner = run_panda_joint_nn_training
+    if arguments.model == "se3":
+        training_runner = run_panda_se3_nn_training
+    result = training_runner(
         training_dataset_path=arguments.training_dataset,
-        output_directory=arguments.output_dir,
+        output_directory=output_directory,
         settings=settings,
         overwrite=arguments.overwrite,
         on_epoch_end=progress_callback,

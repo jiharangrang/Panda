@@ -123,17 +123,8 @@ def _revolute_z_transforms(joint_angles: Tensor) -> Tensor:
     )
 
 
-def panda_link_transforms(joint_angles: Tensor) -> Tensor:
-    """관절각에서 `panda_link1 ... panda_link7`의 월드 자세를 계산한다.
-
-    단일 configuration ``(7,)``은 ``(7, 4, 4)``를 반환하고, batch
-    ``(B, 7)``은 ``(B, 7, 4, 4)``를 반환한다. 베이스 ``panda_link0``의
-    월드 자세는 항등행렬로 고정한다. 모든 연산은 PyTorch 안에서 수행되어
-    입력 관절각에 대한 gradient를 보존한다.
-    """
-    batched_angles, is_single_configuration = _validated_joint_angles(
-        joint_angles
-    )
+def _panda_link_transforms_from_trusted_batch(batched_angles: Tensor) -> Tensor:
+    """검증된 ``(B, 7)`` batch의 링크 자세를 동기화 없이 계산한다."""
     fixed_origins = _fixed_joint_origin_transforms(reference=batched_angles)
     joint_rotations = _revolute_z_transforms(batched_angles)
     batch_size = batched_angles.shape[0]
@@ -153,7 +144,21 @@ def panda_link_transforms(joint_angles: Tensor) -> Tensor:
         )
         link_transforms.append(current_transform)
 
-    transforms = torch.stack(link_transforms, dim=1)
+    return torch.stack(link_transforms, dim=1)
+
+
+def panda_link_transforms(joint_angles: Tensor) -> Tensor:
+    """관절각에서 `panda_link1 ... panda_link7`의 월드 자세를 계산한다.
+
+    단일 configuration ``(7,)``은 ``(7, 4, 4)``를 반환하고, batch
+    ``(B, 7)``은 ``(B, 7, 4, 4)``를 반환한다. 베이스 ``panda_link0``의
+    월드 자세는 항등행렬로 고정한다. 모든 연산은 PyTorch 안에서 수행되어
+    입력 관절각에 대한 gradient를 보존한다.
+    """
+    batched_angles, is_single_configuration = _validated_joint_angles(
+        joint_angles
+    )
+    transforms = _panda_link_transforms_from_trusted_batch(batched_angles)
     if is_single_configuration:
         return transforms[0]
 

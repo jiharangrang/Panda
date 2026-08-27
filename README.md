@@ -224,6 +224,30 @@ JointNN 구조, batch size, 학습률과 epoch 수는 일반 경로와 같습니
 watch -n 1 nvidia-smi
 ```
 
+## Panda SE3NN none 학습
+
+JointNN-none과 같은 백만 개 uniform 데이터, seed, batch size, 학습률과
+epoch 수로 링크 SE(3) 표현 모델을 학습하려면 같은 실행기에 모델만
+명시합니다.
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/panda_7dof/train_joint_nn.py \
+  --model se3 \
+  --device cuda \
+  --cuda-fast-path \
+  --float32-matmul-precision highest
+```
+
+관절각 `(B, 7)`은 모델 안에서 기존 Panda 순기구학을 거쳐 링크 자세
+특징 `(B, 84)`로 변환됩니다. 결과는 기본적으로
+`outputs/stage9_8_panda_se3_nn_none/`에 `se3_nn_none.pt`,
+`training_summary.json`, `loss_curve.png`로 저장됩니다. 기존 명령에서
+`--model`을 생략하면 이전과 동일하게 JointNN을 학습합니다.
+기존 JointNN과 같은 FP32 행렬 정밀도를 유지하려면 기본값 `highest`를
+사용합니다. RTX 3070의 TF32 가속을 별도로 비교하려면
+`--float32-matmul-precision high`를 명시하고 summary에 기록된 설정을
+함께 비교해야 합니다.
+
 ## Panda JointNN test 평가
 
 학습이 끝난 JointNN checkpoint를 별도의 백만 개 test NPZ에서 평가하려면

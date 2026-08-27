@@ -88,6 +88,7 @@ def test_default_settings_match_paper_following_none_baseline() -> None:
     assert settings.random_seed == 0
     assert settings.requested_device == "auto"
     assert settings.cuda_fast_path is False
+    assert settings.float32_matmul_precision == "highest"
 
 
 def test_training_run_saves_checkpoint_summary_and_loss_curve(
@@ -146,6 +147,7 @@ def test_summary_records_data_model_training_and_cpu_execution(
     assert summary["execution"]["gpu_resident_dataset"] is False
     assert summary["execution"]["fused_adam"] is False
     assert summary["execution"]["torch_compile"] is False
+    assert summary["execution"]["float32_matmul_precision"] == "highest"
 
 
 def test_existing_result_is_not_overwritten_or_loaded_by_default(
@@ -282,6 +284,11 @@ def test_progress_callback_prints_first_interval_and_last_epoch(
             {"cuda_fast_path": 1},
             TypeError,
             "cuda_fast_path must be a bool",
+        ),
+        (
+            {"float32_matmul_precision": "medium"},
+            ValueError,
+            "float32_matmul_precision must be one of",
         ),
     ],
 )
