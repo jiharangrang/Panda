@@ -11,6 +11,8 @@ import numpy as np
 import pytest
 import torch
 
+from snu_alcd.models.se3_nn import SE3NN
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = (
@@ -27,6 +29,9 @@ MODULE_SPEC.loader.exec_module(TRAINING_MODULE)
 PandaActiveTrainingSettings = TRAINING_MODULE.PandaActiveTrainingSettings
 run_panda_joint_nn_active_training = (
     TRAINING_MODULE.run_panda_joint_nn_active_training
+)
+run_panda_se3_nn_active_training = (
+    TRAINING_MODULE.run_panda_se3_nn_active_training
 )
 
 
@@ -220,6 +225,93 @@ def test_two_round_run_preserves_size_and_saves_reproducible_artifacts(
     assert rendered_image.ndim == 3
     assert rendered_image.shape[0] > 100
     assert rendered_image.shape[1] > 100
+
+
+def test_se3_active_run_preserves_size_and_saves_restorable_checkpoint(
+    tmp_path: Path,
+) -> None:
+    """SE3NN도 같은 active 흐름에서 표현 메타데이터를 보존한다."""
+    dataset_path = _write_small_training_dataset(tmp_path / "training.npz")
+    urdf_path = _write_fake_urdf(tmp_path / "panda.urdf")
+    output_directory = tmp_path / "se3_active_output"
+
+    result = run_panda_se3_nn_active_training(
+        training_dataset_path=dataset_path,
+        output_directory=output_directory,
+        urdf_path=urdf_path,
+        settings=_cpu_settings(active_rounds=1, epochs_per_round=1),
+        boundary_sampling_function=_fake_boundary_sampler,
+        ground_truth_batch_function=_fake_ground_truth,
+    )
+
+    assert isinstance(result.model, SE3NN)
+    assert result.checkpoint_path.name == "se3_nn_active.pt"
+    assert result.summary["config"]["model"] == {
+        "name": "SE3NN",
+        "joint_input_dimension": 7,
+        "feature_dimension": 84,
+        "hidden_dimensions": [128, 128, 128, 128],
+    }
+    assert result.summary["final_dataset"]["sample_count"] == 8
+
+    checkpoint = torch.load(result.checkpoint_path, weights_only=True)
+    assert checkpoint["model_name"] == "SE3NN"
+    assert checkpoint["joint_input_dimension"] == 7
+    assert checkpoint["feature_dimension"] == 84
+    assert checkpoint["completed_epochs"] == 1
+
+    restored_model = SE3NN(
+        hidden_dimensions=tuple(checkpoint["hidden_dimensions"]),
+    )
+    restored_model.load_state_dict(checkpoint["model_state_dict"])
+    predictions = restored_model(torch.zeros((2, 7), dtype=torch.float32))
+    assert predictions.shape == (2, 1)
+    assert torch.isfinite(predictions).all()
+
+
+def test_se3_resume_from_sampled_phase_keeps_model_representation(
+    tmp_path: Path,
+) -> None:
+    """SE3NN 재개는 저장된 sample부터 같은 모델 상태로 이어간다."""
+    dataset_path = _write_small_training_dataset(tmp_path / "training.npz")
+    urdf_path = _write_fake_urdf(tmp_path / "panda.urdf")
+    output_directory = tmp_path / "se3_active_output"
+    settings = _cpu_settings(active_rounds=1, epochs_per_round=1)
+
+    def failing_ground_truth(
+        _joint_angles: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        raise RuntimeError("injected SE3 labeling failure")
+
+    with pytest.raises(RuntimeError, match="injected SE3 labeling failure"):
+        run_panda_se3_nn_active_training(
+            training_dataset_path=dataset_path,
+            output_directory=output_directory,
+            urdf_path=urdf_path,
+            settings=settings,
+            boundary_sampling_function=_fake_boundary_sampler,
+            ground_truth_batch_function=failing_ground_truth,
+        )
+
+    state = _read_json(output_directory / "run_state.json")
+    assert state["phase"] == "sampled"
+
+    def fail_if_resampled(*_arguments: object) -> np.ndarray:
+        raise AssertionError("SE3 resume unexpectedly repeated sampling")
+
+    result = run_panda_se3_nn_active_training(
+        training_dataset_path=dataset_path,
+        output_directory=output_directory,
+        urdf_path=urdf_path,
+        settings=settings,
+        resume=True,
+        boundary_sampling_function=fail_if_resampled,
+        ground_truth_batch_function=_fake_ground_truth,
+    )
+
+    assert isinstance(result.model, SE3NN)
+    assert result.summary["training"]["completed_epochs"] == 1
+    assert _read_json(result.state_path)["phase"] == "complete"
 
 
 def test_resume_from_sampled_phase_does_not_retrain_or_resample(

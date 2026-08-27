@@ -342,6 +342,33 @@ checkpoint는 `joint_nn_active.pt`, 마지막 고정 크기 데이터는
 있습니다. 삭제되는 중간 state snapshot은 영구 artifact 목록에 기록하지
 않습니다.
 
+## Panda SE3NN active learning
+
+JointNN-active와 동일한 초기 uniform 데이터, 학습량, MCMC 및 교체 조건에서
+표현만 SE3NN으로 바꾸려면 `--model se3`를 사용합니다.
+
+```bash
+tmux new -s panda-se3-active
+cd /home/jiharang/Panda
+PYTHONPATH=src .venv/bin/python scripts/panda_7dof/train_active_joint_nn.py \
+  --model se3 \
+  --device cuda \
+  --cuda-fast-path \
+  --workers 8
+```
+
+입력 관절각 $q\in\mathbb{R}^7$은 모델 내부에서 7개 링크의 SE(3) 자세로
+변환되고, 각 동차변환행렬의 상단 $3\times4$ 블록을 펼친 84차원 특징으로
+거리를 예측합니다. MCMC는 여전히 7차원 관절 공간에서 움직이므로 기존
+boundary sampler와 PyBullet GT labeling을 그대로 사용합니다.
+
+결과는 `outputs/stage9_10_panda_se3_nn_active/`에 분리해서 저장됩니다.
+최종 checkpoint는 `se3_nn_active.pt`이고 `active_dataset_final.npz`,
+`training_summary.json`, `loss_curve.png` 및 phase별 재개 artifact 형식은
+JointNN-active와 같습니다. 중단 시 같은 명령에 `--resume`을 추가하면
+마지막으로 완료된 phase부터 이어집니다. 기존 JointNN-active 및 SE3NN-none
+결과는 수정하지 않습니다.
+
 ## 충돌거리 장면 실행
 
 ```bash

@@ -1,4 +1,4 @@
-"""Panda JointNN을 논문 설정의 active learning 절차로 학습한다."""
+"""Panda JointNN 또는 SE3NN을 논문 설정의 active 절차로 학습한다."""
 
 import argparse
 import fcntl
@@ -44,6 +44,7 @@ from snu_alcd.data.panda_7dof_parallel import (
     calculate_panda_7dof_collision_batch_parallel,
 )
 from snu_alcd.models.joint_nn import DEFAULT_HIDDEN_DIMENSIONS, JointNN
+from snu_alcd.models.se3_nn import PANDA_SE3_FEATURE_DIMENSION, SE3NN
 from snu_alcd.simulation.panda_model import DEFAULT_PANDA_URDF_PATH
 from snu_alcd.training.iterative_fixed_dataset import (
     GlobalEpochEndCallback,
@@ -60,6 +61,9 @@ DEFAULT_TRAINING_DATASET_PATH = (
 )
 DEFAULT_OUTPUT_DIRECTORY = (
     PROJECT_ROOT / "outputs" / "stage9_6_panda_joint_nn_active"
+)
+DEFAULT_SE3_OUTPUT_DIRECTORY = (
+    PROJECT_ROOT / "outputs" / "stage9_10_panda_se3_nn_active"
 )
 DEFAULT_ACTIVE_ROUNDS = 20
 DEFAULT_EPOCHS_PER_ROUND = 1_000
@@ -86,6 +90,9 @@ ACTIVE_PHASES = frozenset(
     )
 )
 SUPPORTED_DEVICES = ("cuda", "cpu")
+SUPPORTED_MODELS = ("joint", "se3")
+JOINT_CHECKPOINT_FILENAME = "joint_nn_active.pt"
+SE3_CHECKPOINT_FILENAME = "se3_nn_active.pt"
 
 BoundarySamplingFunction = Callable[
     [nn.Module, NDArray[np.float64], int, int],
@@ -166,7 +173,7 @@ class PandaActiveTrainingSettings:
 class PandaActiveTrainingRun:
     """완료된 active run의 모델·요약·최종 artifact 경로."""
 
-    model: JointNN
+    model: nn.Module
     summary: dict[str, object]
     checkpoint_path: Path
     final_dataset_path: Path
@@ -389,6 +396,7 @@ def _make_run_config(
     urdf_path: Path,
     urdf_sha256: str,
     settings: PandaActiveTrainingSettings,
+    model_config: Mapping[str, object],
 ) -> dict[str, object]:
     """fresh run과 resume가 공유할 불변 실험 계약을 만든다."""
     return {
@@ -399,11 +407,7 @@ def _make_run_config(
         },
         "urdf": {"path": str(urdf_path), "sha256": urdf_sha256},
         "settings": asdict(settings),
-        "model": {
-            "name": "JointNN",
-            "input_dimension": PANDA_ARM_DOF,
-            "hidden_dimensions": list(DEFAULT_HIDDEN_DIMENSIONS),
-        },
+        "model": dict(model_config),
     }
 
 
@@ -497,7 +501,12 @@ def make_active_progress_callback(
     return print_progress
 
 
-def _save_loss_curve(losses: Sequence[float], path: Path) -> None:
+def _save_loss_curve(
+    losses: Sequence[float],
+    path: Path,
+    *,
+    model_name: str,
+) -> None:
     """전체 active epoch의 optimization-time MSE를 저장한다."""
     figure, axis = plt.subplots(figsize=(8.0, 4.8))
     axis.plot(
@@ -508,7 +517,7 @@ def _save_loss_curve(losses: Sequence[float], path: Path) -> None:
     )
     axis.set_xlabel("Global epoch")
     axis.set_ylabel("Optimization-time training MSE")
-    axis.set_title("Panda JointNN Active Training Loss")
+    axis.set_title(f"Panda {model_name} Active Training Loss")
     axis.grid(alpha=0.25)
     figure.tight_layout()
     figure.savefig(path, dpi=160)
@@ -575,16 +584,18 @@ def _finalize_run(
     nearest_sources: NDArray[np.str_],
     joint_limits: NDArray[np.float64],
     invocation_elapsed_seconds: float,
+    checkpoint_filename: str,
+    checkpoint_metadata: Mapping[str, object],
+    model_name: str,
 ) -> PandaActiveTrainingRun:
     """최종 모델·dataset·summary·loss curve를 저장한다."""
-    checkpoint_path = output_directory / "joint_nn_active.pt"
+    checkpoint_path = output_directory / checkpoint_filename
     final_dataset_path = output_directory / "active_dataset_final.npz"
     summary_path = output_directory / "training_summary.json"
     loss_curve_path = output_directory / "loss_curve.png"
     settings = config["settings"]
     checkpoint = {
         "model_state_dict": _cpu_model_state(trainer.model),
-        "input_dimension": PANDA_ARM_DOF,
         "hidden_dimensions": DEFAULT_HIDDEN_DIMENSIONS,
         "training_settings": settings,
         "completed_epochs": trainer.completed_epochs,
@@ -592,6 +603,7 @@ def _finalize_run(
         "final_training_loss": trainer.training_losses[-1],
         "initial_dataset": config["initial_dataset"],
         "urdf": config["urdf"],
+        **checkpoint_metadata,
     }
     _atomic_torch_save(checkpoint, checkpoint_path)
     _save_dataset(
@@ -601,7 +613,11 @@ def _finalize_run(
         nearest_sources,
         joint_limits,
     )
-    _save_loss_curve(trainer.training_losses, loss_curve_path)
+    _save_loss_curve(
+        trainer.training_losses,
+        loss_curve_path,
+        model_name=model_name,
+    )
 
     round_summaries = []
     for round_index in range(1, int(settings["active_rounds"]) + 1):
@@ -692,7 +708,7 @@ def _finalize_run(
     )
 
 
-def run_panda_joint_nn_active_training(
+def _run_panda_active_training(
     *,
     training_dataset_path: str | Path,
     output_directory: str | Path,
@@ -702,8 +718,13 @@ def run_panda_joint_nn_active_training(
     on_epoch_end: GlobalEpochEndCallback | None = None,
     boundary_sampling_function: BoundarySamplingFunction | None = None,
     ground_truth_batch_function: PandaGroundTruthBatchFunction | None = None,
+    model_factory: Callable[[], nn.Module],
+    model_config: Mapping[str, object],
+    checkpoint_filename: str,
+    checkpoint_metadata: Mapping[str, object],
+    model_name: str,
 ) -> PandaActiveTrainingRun:
-    """Panda JointNN active 학습을 phase별 저장과 resume로 실행한다."""
+    """선택한 Panda 모델의 active 학습을 phase별 저장·재개한다."""
     if settings is None:
         settings = PandaActiveTrainingSettings()
     elif not isinstance(settings, PandaActiveTrainingSettings):
@@ -742,6 +763,7 @@ def run_panda_joint_nn_active_training(
         selected_urdf_path,
         urdf_sha256,
         settings,
+        model_config,
     )
     config_path = resolved_output / "run_config.json"
     state_path = resolved_output / "run_state.json"
@@ -751,10 +773,7 @@ def run_panda_joint_nn_active_training(
         torch.manual_seed(settings.random_seed)
         if settings.requested_device == "cuda":
             torch.cuda.manual_seed_all(settings.random_seed)
-        model = JointNN(
-            input_dimension=PANDA_ARM_DOF,
-            hidden_dimensions=DEFAULT_HIDDEN_DIMENSIONS,
-        )
+        model = model_factory()
         trainer = IterativeFixedDatasetTrainer(
             model,
             batch_size=settings.batch_size,
@@ -1088,12 +1107,97 @@ def run_panda_joint_nn_active_training(
             current_sources,
             joint_limits,
             invocation_elapsed_seconds,
+            checkpoint_filename,
+            checkpoint_metadata,
+            model_name,
         )
 
 
+def run_panda_joint_nn_active_training(
+    *,
+    training_dataset_path: str | Path,
+    output_directory: str | Path,
+    urdf_path: str | Path = DEFAULT_PANDA_URDF_PATH,
+    settings: PandaActiveTrainingSettings | None = None,
+    resume: bool = False,
+    on_epoch_end: GlobalEpochEndCallback | None = None,
+    boundary_sampling_function: BoundarySamplingFunction | None = None,
+    ground_truth_batch_function: PandaGroundTruthBatchFunction | None = None,
+) -> PandaActiveTrainingRun:
+    """기존 JointNN active baseline을 같은 저장 계약으로 실행한다."""
+    return _run_panda_active_training(
+        training_dataset_path=training_dataset_path,
+        output_directory=output_directory,
+        urdf_path=urdf_path,
+        settings=settings,
+        resume=resume,
+        on_epoch_end=on_epoch_end,
+        boundary_sampling_function=boundary_sampling_function,
+        ground_truth_batch_function=ground_truth_batch_function,
+        model_factory=lambda: JointNN(
+            input_dimension=PANDA_ARM_DOF,
+            hidden_dimensions=DEFAULT_HIDDEN_DIMENSIONS,
+        ),
+        model_config={
+            "name": "JointNN",
+            "input_dimension": PANDA_ARM_DOF,
+            "hidden_dimensions": list(DEFAULT_HIDDEN_DIMENSIONS),
+        },
+        checkpoint_filename=JOINT_CHECKPOINT_FILENAME,
+        checkpoint_metadata={"input_dimension": PANDA_ARM_DOF},
+        model_name="JointNN",
+    )
+
+
+def run_panda_se3_nn_active_training(
+    *,
+    training_dataset_path: str | Path,
+    output_directory: str | Path,
+    urdf_path: str | Path = DEFAULT_PANDA_URDF_PATH,
+    settings: PandaActiveTrainingSettings | None = None,
+    resume: bool = False,
+    on_epoch_end: GlobalEpochEndCallback | None = None,
+    boundary_sampling_function: BoundarySamplingFunction | None = None,
+    ground_truth_batch_function: PandaGroundTruthBatchFunction | None = None,
+) -> PandaActiveTrainingRun:
+    """같은 Panda active 조건으로 SE3NN 표현 모델을 실행한다."""
+    return _run_panda_active_training(
+        training_dataset_path=training_dataset_path,
+        output_directory=output_directory,
+        urdf_path=urdf_path,
+        settings=settings,
+        resume=resume,
+        on_epoch_end=on_epoch_end,
+        boundary_sampling_function=boundary_sampling_function,
+        ground_truth_batch_function=ground_truth_batch_function,
+        model_factory=lambda: SE3NN(
+            hidden_dimensions=DEFAULT_HIDDEN_DIMENSIONS,
+        ),
+        model_config={
+            "name": "SE3NN",
+            "joint_input_dimension": PANDA_ARM_DOF,
+            "feature_dimension": PANDA_SE3_FEATURE_DIMENSION,
+            "hidden_dimensions": list(DEFAULT_HIDDEN_DIMENSIONS),
+        },
+        checkpoint_filename=SE3_CHECKPOINT_FILENAME,
+        checkpoint_metadata={
+            "model_name": "SE3NN",
+            "joint_input_dimension": PANDA_ARM_DOF,
+            "feature_dimension": PANDA_SE3_FEATURE_DIMENSION,
+        },
+        model_name="SE3NN",
+    )
+
+
 def _build_argument_parser() -> argparse.ArgumentParser:
-    """Panda active training CLI 인자를 정의한다."""
+    """Panda JointNN 및 SE3NN active CLI 인자를 정의한다."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--model",
+        choices=SUPPORTED_MODELS,
+        default="joint",
+        help="train the joint-angle baseline or the SE(3) representation model",
+    )
     parser.add_argument(
         "--training-dataset",
         type=Path,
@@ -1102,7 +1206,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=DEFAULT_OUTPUT_DIRECTORY,
+        default=None,
+        help="defaults to a model-specific output directory",
     )
     parser.add_argument(
         "--urdf",
@@ -1156,7 +1261,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    """CLI 설정으로 Panda JointNN active 학습을 실행한다."""
+    """CLI 설정으로 선택한 Panda active 모델을 실행한다."""
     arguments = _build_argument_parser().parse_args()
     settings = PandaActiveTrainingSettings(
         active_rounds=arguments.active_rounds,
@@ -1179,15 +1284,28 @@ def main() -> None:
         total_epochs=total_epochs,
         log_every=settings.log_every,
     )
+    output_directory = arguments.output_dir
+    if output_directory is None:
+        output_directory = (
+            DEFAULT_OUTPUT_DIRECTORY
+            if arguments.model == "joint"
+            else DEFAULT_SE3_OUTPUT_DIRECTORY
+        )
+    training_runner = (
+        run_panda_joint_nn_active_training
+        if arguments.model == "joint"
+        else run_panda_se3_nn_active_training
+    )
+    print(f"model: {arguments.model}", flush=True)
     print(f"training dataset: {arguments.training_dataset}", flush=True)
-    print(f"output directory: {arguments.output_dir}", flush=True)
+    print(f"output directory: {output_directory}", flush=True)
     print(f"Panda URDF: {arguments.urdf}", flush=True)
     print(f"device: {settings.requested_device}", flush=True)
     print(f"CPU workers: {settings.number_of_workers}", flush=True)
     print(f"resume: {arguments.resume}", flush=True)
-    result = run_panda_joint_nn_active_training(
+    result = training_runner(
         training_dataset_path=arguments.training_dataset,
-        output_directory=arguments.output_dir,
+        output_directory=output_directory,
         urdf_path=arguments.urdf,
         settings=settings,
         resume=arguments.resume,
