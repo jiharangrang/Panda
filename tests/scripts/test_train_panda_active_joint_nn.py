@@ -1,5 +1,6 @@
 """Panda JointNN active 학습 runner 테스트."""
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -174,6 +175,33 @@ def test_two_round_run_preserves_size_and_saves_reproducible_artifacts(
     assert result.summary["final_dataset"]["joint_angles_shape"] == [8, 7]
     assert result.summary["execution"]["selected_device"] == "cpu"
     assert result.summary["execution"]["total_recorded_phase_seconds"] >= 0.0
+    assert result.summary["dataset_state_retention"] == {
+        "policy": "latest_only",
+        "current_state_artifact": "run_state.json:current_dataset",
+        "intermediate_reconstruction": (
+            "initial_dataset + ordered rounds[].artifacts.update"
+        ),
+    }
+
+    artifact_records = list(result.summary["artifacts"].values())
+    for round_summary in result.summary["rounds"]:
+        assert round_summary["dataset"]["state_snapshot_retention"] == (
+            "latest_only"
+        )
+        assert "dataset" not in round_summary["artifacts"]
+        artifact_records.extend(round_summary["artifacts"].values())
+    for record in artifact_records:
+        artifact_path = output_directory / record["path"]
+        assert artifact_path.is_file()
+        assert hashlib.sha256(artifact_path.read_bytes()).hexdigest() == (
+            record["sha256"]
+        )
+    assert not (
+        output_directory / "state" / "dataset_round_001.npz"
+    ).exists()
+    assert (
+        output_directory / "state" / "dataset_round_002.npz"
+    ).is_file()
 
     with np.load(result.final_dataset_path, allow_pickle=False) as final_data:
         assert final_data["joint_angles"].shape == (8, 7)

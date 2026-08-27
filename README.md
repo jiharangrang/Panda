@@ -295,6 +295,12 @@ checkpoint는 `joint_nn_active.pt`, 마지막 고정 크기 데이터는
 `training_summary.json`에서 확인할 수 있습니다. 기존 none checkpoint와
 고정 test NPZ는 수정하지 않습니다.
 
+재개용 dataset state는 `latest_only` 정책으로 최신 회차 하나만 보존합니다.
+각 회차의 `update.npz`에는 제거 index와 새 관절각·거리·최소거리 출처가
+남으므로, 초기 dataset과 순서대로 결합하면 중간 dataset을 재구성할 수
+있습니다. 삭제되는 중간 state snapshot은 영구 artifact 목록에 기록하지
+않습니다.
+
 ## 충돌거리 장면 실행
 
 ```bash

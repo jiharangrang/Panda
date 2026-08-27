@@ -69,6 +69,7 @@ DEFAULT_WORKERS = 8
 DEFAULT_RANDOM_SEED = 0
 DEFAULT_LOG_EVERY = 10
 DEFAULT_NEAR_DISTANCE = 0.1
+DATASET_STATE_RETENTION_POLICY = "latest_only"
 ACTIVE_RUN_STATE_VERSION = 1
 ACTIVE_PHASE_READY = "ready_to_train"
 ACTIVE_PHASE_TRAINED = "trained"
@@ -642,6 +643,13 @@ def _finalize_run(
                 np.sum(np.abs(distances[:, 0]) <= DEFAULT_NEAR_DISTANCE)
             ),
         },
+        "dataset_state_retention": {
+            "policy": DATASET_STATE_RETENTION_POLICY,
+            "current_state_artifact": "run_state.json:current_dataset",
+            "intermediate_reconstruction": (
+                "initial_dataset + ordered rounds[].artifacts.update"
+            ),
+        },
         "execution": {
             "selected_device": str(trainer.device),
             "device_name": _device_name(trainer.device),
@@ -1020,6 +1028,9 @@ def run_panda_joint_nn_active_training(
                             replacement.updated_joint_angles.shape[0]
                         ),
                         "new_sample_count": int(sampled_angles.shape[0]),
+                        "state_snapshot_retention": (
+                            DATASET_STATE_RETENTION_POLICY
+                        ),
                         "near_sample_count": int(
                             np.sum(
                                 np.abs(
@@ -1040,10 +1051,6 @@ def run_panda_joint_nn_active_training(
                         "samples": phase_artifacts["sampling"]["artifact"],
                         "labels": phase_artifacts["labeling"]["artifact"],
                         "update": phase_artifacts["replacement"]["artifact"],
-                        "dataset": _artifact_record(
-                            new_dataset_path,
-                            resolved_output,
-                        ),
                     },
                 }
                 _atomic_json_dump(round_summary, paths["summary"])
