@@ -369,6 +369,33 @@ JointNN-active와 같습니다. 중단 시 같은 명령에 `--resume`을 추가
 마지막으로 완료된 phase부터 이어집니다. 기존 JointNN-active 및 SE3NN-none
 결과는 수정하지 않습니다.
 
+## Panda Stage 9 최종 ablation 시각화
+
+JointNN/SE3NN과 none/active의 네 고정 test 평가를 논문용 결과로 정리하려면
+다음 명령을 사용합니다.
+
+```bash
+PYTHONPATH=src .venv/bin/python \
+  scripts/panda_7dof/visualize_stage9_ablation.py
+```
+
+네 `evaluation_summary.json`이 같은 test NPZ SHA-256, 표본 수,
+near-boundary 폭과 충돌 표본 수를 사용했는지 먼저 검증합니다. figure는
+막대그래프 대신 거리 MSE와 충돌 정확도의 trade-off 평면에서 none에서
+active로 이동한 방향을 화살표로 보여줍니다. 전체 test와
+$|d|\leq0.1\,\mathrm{m}$ 구간만 두 패널로 배치하며, 단일 seed라서 오차막대나
+통계적 유의성을 임의로 만들지 않습니다.
+
+결과는 `outputs/stage9_12_panda_ablation/`에 저장됩니다.
+
+```text
+panda_ablation_tradeoff.png   # 300 dpi 확인·발표용
+panda_ablation_tradeoff.pdf   # 논문 삽입용 vector figure
+panda_ablation_table.tex      # booktabs LaTeX 표
+ablation_metrics.csv          # 네 조건의 정확한 수치
+ablation_summary.json         # 효과량·provenance·artifact SHA-256
+```
+
 ## 충돌거리 장면 실행
 
 ```bash
