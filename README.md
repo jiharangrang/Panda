@@ -267,6 +267,23 @@ batch별 signed distance를 예측합니다. 전체 MSE·Accuracy·AUROC와 실�
 checkpoint·test NPZ·예측 NPZ의 SHA-256과 장치·시간·표본 수도 함께
 기록합니다.
 
+## Panda SE3NN none test 평가
+
+학습이 끝난 SE3NN-none을 같은 백만 개 test NPZ와 같은 metric으로
+평가하려면 모델만 명시합니다.
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/panda_7dof/evaluate_joint_nn.py \
+  --model se3 \
+  --device cuda \
+  --batch-size 100000
+```
+
+기본 checkpoint는 `outputs/stage9_8_panda_se3_nn_none/se3_nn_none.pt`,
+결과 경로는 `outputs/stage9_9_panda_se3_nn_none_test/`입니다. JointNN과
+동일한 test 데이터 순서, near-boundary 폭과 MSE·Accuracy·AUROC 계산을
+사용하므로 두 입력 표현을 직접 비교할 수 있습니다.
+
 ## Panda JointNN active learning
 
 Panda의 백만 개 uniform 학습 데이터를 고정 크기로 유지하면서 논문의

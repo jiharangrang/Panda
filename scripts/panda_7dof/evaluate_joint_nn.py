@@ -1,9 +1,10 @@
-"""Panda JointNN none checkpoint를 고정 test dataset에서 평가한다."""
+"""Panda JointNN 또는 SE3NN none을 고정 test dataset에서 평가한다."""
 
 import argparse
 import hashlib
 import json
 import math
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import perf_counter
@@ -11,6 +12,7 @@ from time import perf_counter
 import numpy as np
 import torch
 from numpy.typing import NDArray
+from torch import nn
 
 from snu_alcd.evaluation.collision_metrics import (
     DEFAULT_NEAR_BOUNDARY_DISTANCE,
@@ -21,6 +23,7 @@ from snu_alcd.evaluation.fixed_dataset import (
     predict_fixed_dataset_distances,
 )
 from snu_alcd.models.joint_nn import JointNN
+from snu_alcd.models.se3_nn import PANDA_SE3_FEATURE_DIMENSION, SE3NN
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CHECKPOINT_PATH = (
@@ -38,10 +41,20 @@ DEFAULT_TEST_DATASET_PATH = (
 DEFAULT_OUTPUT_DIRECTORY = (
     PROJECT_ROOT / "outputs" / "stage9_5_panda_joint_nn_none_test"
 )
+DEFAULT_SE3_CHECKPOINT_PATH = (
+    PROJECT_ROOT
+    / "outputs"
+    / "stage9_8_panda_se3_nn_none"
+    / "se3_nn_none.pt"
+)
+DEFAULT_SE3_OUTPUT_DIRECTORY = (
+    PROJECT_ROOT / "outputs" / "stage9_9_panda_se3_nn_none_test"
+)
 DEFAULT_INFERENCE_BATCH_SIZE = 100_000
 PANDA_INPUT_DIMENSION = 7
 SUMMARY_FILENAME = "evaluation_summary.json"
 PREDICTIONS_FILENAME = "predictions.npz"
+SUPPORTED_MODELS = ("joint", "se3")
 SUPPORTED_DEVICE_REQUESTS = ("auto", "cuda", "mps", "cpu")
 
 
@@ -157,7 +170,7 @@ def _load_test_dataset(
 
 def _load_model_checkpoint(
     checkpoint_path: str | Path,
-) -> tuple[Path, JointNN, tuple[int, ...]]:
+) -> tuple[Path, nn.Module, tuple[int, ...]]:
     """일반 JointNN checkpoint를 CPU model로 엄격하게 복원한다."""
     resolved_path = Path(checkpoint_path).expanduser().resolve()
     if not resolved_path.is_file():
@@ -186,6 +199,45 @@ def _load_model_checkpoint(
         input_dimension=PANDA_INPUT_DIMENSION,
         hidden_dimensions=hidden_dimensions,
     )
+    try:
+        model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+    except (RuntimeError, TypeError) as error:
+        raise ValueError("checkpoint model_state_dict is incompatible") from error
+    return resolved_path, model, hidden_dimensions
+
+
+def _load_se3_model_checkpoint(
+    checkpoint_path: str | Path,
+) -> tuple[Path, nn.Module, tuple[int, ...]]:
+    """SE3NN checkpoint를 메타데이터까지 검증해 CPU model로 복원한다."""
+    resolved_path = Path(checkpoint_path).expanduser().resolve()
+    if not resolved_path.is_file():
+        raise FileNotFoundError(f"checkpoint does not exist: {resolved_path}")
+    checkpoint = torch.load(resolved_path, map_location="cpu", weights_only=True)
+    if not isinstance(checkpoint, dict):
+        raise ValueError("checkpoint must contain a dictionary")
+    required_keys = {
+        "model_name",
+        "model_state_dict",
+        "joint_input_dimension",
+        "feature_dimension",
+        "hidden_dimensions",
+    }
+    missing_keys = required_keys.difference(checkpoint)
+    if missing_keys:
+        missing_names = ", ".join(sorted(missing_keys))
+        raise ValueError(f"checkpoint is missing required entries: {missing_names}")
+    if checkpoint["model_name"] != "SE3NN":
+        raise ValueError("checkpoint model_name must be SE3NN")
+    if checkpoint["joint_input_dimension"] != PANDA_INPUT_DIMENSION:
+        raise ValueError("checkpoint joint_input_dimension must be 7")
+    if checkpoint["feature_dimension"] != PANDA_SE3_FEATURE_DIMENSION:
+        raise ValueError("checkpoint feature_dimension must be 84")
+    try:
+        hidden_dimensions = tuple(int(value) for value in checkpoint["hidden_dimensions"])
+    except (TypeError, ValueError) as error:
+        raise ValueError("checkpoint hidden_dimensions must be a sequence") from error
+    model = SE3NN(hidden_dimensions=hidden_dimensions)
     try:
         model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     except (RuntimeError, TypeError) as error:
@@ -222,15 +274,23 @@ def _device_name(device: torch.device) -> str:
     return "CPU"
 
 
-def run_panda_joint_nn_evaluation(
+def _run_panda_none_evaluation(
     *,
     checkpoint_path: str | Path,
     test_dataset_path: str | Path,
     output_directory: str | Path,
+    checkpoint_loader: Callable[
+        [str | Path],
+        tuple[Path, nn.Module, tuple[int, ...]],
+    ],
+    model_summary_factory: Callable[
+        [nn.Module, tuple[int, ...]],
+        dict[str, object],
+    ],
     settings: PandaJointNNEvaluationSettings | None = None,
     overwrite: bool = False,
 ) -> PandaJointNNEvaluationRun:
-    """Panda JointNN checkpoint를 고정 test NPZ에서 평가하고 저장한다."""
+    """지정한 Panda none 모델을 공통 test protocol로 평가하고 저장한다."""
     if settings is None:
         settings = PandaJointNNEvaluationSettings()
     elif not isinstance(settings, PandaJointNNEvaluationSettings):
@@ -243,7 +303,7 @@ def run_panda_joint_nn_evaluation(
 
     total_start = perf_counter()
     load_start = perf_counter()
-    resolved_checkpoint_path, model, hidden_dimensions = _load_model_checkpoint(
+    resolved_checkpoint_path, model, hidden_dimensions = checkpoint_loader(
         checkpoint_path
     )
     resolved_dataset_path, joint_angles, true_distances = _load_test_dataset(
@@ -294,9 +354,7 @@ def run_panda_joint_nn_evaluation(
             "distances_shape": list(true_distances.shape),
         },
         "model": {
-            "name": "JointNN",
-            "input_dimension": PANDA_INPUT_DIMENSION,
-            "hidden_dimensions": list(hidden_dimensions),
+            **model_summary_factory(model, hidden_dimensions),
             "parameter_count": sum(
                 parameter.numel() for parameter in model.parameters()
             ),
@@ -333,13 +391,68 @@ def run_panda_joint_nn_evaluation(
     )
 
 
+def run_panda_joint_nn_evaluation(
+    *,
+    checkpoint_path: str | Path,
+    test_dataset_path: str | Path,
+    output_directory: str | Path,
+    settings: PandaJointNNEvaluationSettings | None = None,
+    overwrite: bool = False,
+) -> PandaJointNNEvaluationRun:
+    """Panda JointNN none checkpoint를 기존 test protocol로 평가한다."""
+    return _run_panda_none_evaluation(
+        checkpoint_path=checkpoint_path,
+        test_dataset_path=test_dataset_path,
+        output_directory=output_directory,
+        checkpoint_loader=_load_model_checkpoint,
+        model_summary_factory=lambda _model, hidden_dimensions: {
+            "name": "JointNN",
+            "input_dimension": PANDA_INPUT_DIMENSION,
+            "hidden_dimensions": list(hidden_dimensions),
+        },
+        settings=settings,
+        overwrite=overwrite,
+    )
+
+
+def run_panda_se3_nn_evaluation(
+    *,
+    checkpoint_path: str | Path,
+    test_dataset_path: str | Path,
+    output_directory: str | Path,
+    settings: PandaJointNNEvaluationSettings | None = None,
+    overwrite: bool = False,
+) -> PandaJointNNEvaluationRun:
+    """Panda SE3NN none checkpoint를 같은 test protocol로 평가한다."""
+    return _run_panda_none_evaluation(
+        checkpoint_path=checkpoint_path,
+        test_dataset_path=test_dataset_path,
+        output_directory=output_directory,
+        checkpoint_loader=_load_se3_model_checkpoint,
+        model_summary_factory=lambda _model, hidden_dimensions: {
+            "name": "SE3NN",
+            "joint_input_dimension": PANDA_INPUT_DIMENSION,
+            "feature_dimension": PANDA_SE3_FEATURE_DIMENSION,
+            "hidden_dimensions": list(hidden_dimensions),
+        },
+        settings=settings,
+        overwrite=overwrite,
+    )
+
+
 def _build_argument_parser() -> argparse.ArgumentParser:
-    """Panda JointNN test 평가 CLI를 정의한다."""
+    """Panda JointNN 및 SE3NN test 평가 CLI를 정의한다."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--model",
+        choices=SUPPORTED_MODELS,
+        default="joint",
+    )
     parser.add_argument(
         "--checkpoint",
         type=Path,
-        default=DEFAULT_CHECKPOINT_PATH,
+        default=None,
+        help="defaults to the selected model's none checkpoint",
     )
     parser.add_argument(
         "--test-dataset",
@@ -349,7 +462,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=DEFAULT_OUTPUT_DIRECTORY,
+        default=None,
+        help="defaults to a model-specific test output directory",
     )
     parser.add_argument(
         "--batch-size",
@@ -371,23 +485,41 @@ def _build_argument_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    """CLI 설정으로 Panda JointNN test 평가를 실행한다."""
+    """CLI 설정으로 선택한 Panda none 모델을 test dataset에서 평가한다."""
     arguments = _build_argument_parser().parse_args()
+    checkpoint_path = arguments.checkpoint
+    if checkpoint_path is None:
+        checkpoint_path = (
+            DEFAULT_CHECKPOINT_PATH
+            if arguments.model == "joint"
+            else DEFAULT_SE3_CHECKPOINT_PATH
+        )
+    output_directory = arguments.output_dir
+    if output_directory is None:
+        output_directory = (
+            DEFAULT_OUTPUT_DIRECTORY
+            if arguments.model == "joint"
+            else DEFAULT_SE3_OUTPUT_DIRECTORY
+        )
     settings = PandaJointNNEvaluationSettings(
         batch_size=arguments.batch_size,
         near_boundary_distance=arguments.near_boundary_distance,
         requested_device=arguments.device,
     )
     selected_device = select_evaluation_device(settings.requested_device)
-    print(f"checkpoint: {arguments.checkpoint}", flush=True)
+    print(f"model: {arguments.model}", flush=True)
+    print(f"checkpoint: {checkpoint_path}", flush=True)
     print(f"test dataset: {arguments.test_dataset}", flush=True)
-    print(f"output directory: {arguments.output_dir}", flush=True)
+    print(f"output directory: {output_directory}", flush=True)
     print(f"selected device: {selected_device}", flush=True)
     print(f"device name: {_device_name(selected_device)}", flush=True)
-    result = run_panda_joint_nn_evaluation(
-        checkpoint_path=arguments.checkpoint,
+    evaluation_runner = run_panda_joint_nn_evaluation
+    if arguments.model == "se3":
+        evaluation_runner = run_panda_se3_nn_evaluation
+    result = evaluation_runner(
+        checkpoint_path=checkpoint_path,
         test_dataset_path=arguments.test_dataset,
-        output_directory=arguments.output_dir,
+        output_directory=output_directory,
         settings=settings,
         overwrite=arguments.overwrite,
     )
