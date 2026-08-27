@@ -410,8 +410,8 @@ def _plot_panel(
 
     label_offsets = {
         "joint_none": (-8, -13),
-        "joint_active": (8, 5),
-        "se3_none": (-8, -13),
+        "joint_active": (-8, 5),
+        "se3_none": (8, -13),
         "se3_active": (8, 5),
     }
     for model_key, model_name in (("joint", "JointNN"), ("se3", "SE3NN")):

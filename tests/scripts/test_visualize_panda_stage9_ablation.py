@@ -163,6 +163,14 @@ def test_tradeoff_figure_uses_two_directly_labeled_panels(
         sum("SE3NN" in text.get_text() for text in axes_item.texts) == 2
         for axes_item in axes
     )
+    for axes_item in axes:
+        label_positions = {
+            text.get_text(): text.get_position()
+            for text in axes_item.texts
+            if "NN" in text.get_text()
+        }
+        assert label_positions["SE3NN · none"][0] > 0
+        assert label_positions["JointNN · active"][0] < 0
 
     plt.close(figure)
 
